@@ -121,7 +121,10 @@ if(COREARRAY_WITH_CLOUD)
         ${CMAKE_CURRENT_SOURCE_DIR}/cloud/azure_backend.c
         ${CMAKE_CURRENT_SOURCE_DIR}/cloud/cloud_open.cpp)
     target_include_directories(CoreArray PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/cloud)
-    target_link_libraries(CoreArray PRIVATE CURL::libcurl OpenSSL::SSL OpenSSL::Crypto)
+    # Only libcrypto is needed (SHA-256 / HMAC-SHA256 for S3 & Azure request
+    # signing). TLS for https:// is handled inside libcurl, so libssl is not
+    # linked here.
+    target_link_libraries(CoreArray PRIVATE CURL::libcurl OpenSSL::Crypto)
     target_compile_definitions(CoreArray PRIVATE COREARRAY_WITH_CLOUD)
     # The C-API source also needs the macro to expose CA_open_cloud.
     set(COREARRAY_CLOUD_PC_REQUIRES "libcurl")
