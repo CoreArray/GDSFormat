@@ -1,0 +1,12 @@
+prefix=@CMAKE_INSTALL_PREFIX@
+exec_prefix=${prefix}
+libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
+includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
+
+Name: CoreArray
+Description: @PROJECT_DESCRIPTION@
+URL: @PROJECT_HOMEPAGE_URL@
+Version: @PROJECT_VERSION@
+Requires: zlib liblz4 liblzma @COREARRAY_CLOUD_PC_REQUIRES@
+Libs: -L${libdir} -lCoreArray
+Cflags: -I${includedir} -DCOREARRAY_USE_ZLIB_EXT -DCOREARRAY_USE_LZ4_EXT -DCOREARRAY_USE_LZMA_EXT
