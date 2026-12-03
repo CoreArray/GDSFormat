@@ -10,6 +10,15 @@ find_dependency(PkgConfig)
 pkg_check_modules(LZ4  REQUIRED IMPORTED_TARGET liblz4)
 pkg_check_modules(LZMA REQUIRED IMPORTED_TARGET liblzma)
 
+# A static library also links its private dependencies.
+set(COREARRAY_WITH_CLOUD @COREARRAY_WITH_CLOUD@)
+if("@COREARRAY_LIBRARY_TYPE@" STREQUAL "STATIC_LIBRARY" AND COREARRAY_WITH_CLOUD)
+    find_dependency(CURL)
+    if("@COREARRAY_CLOUD_CRYPTO@" STREQUAL "OpenSSL")
+        find_dependency(OpenSSL)
+    endif()
+endif()
+
 include("${CMAKE_CURRENT_LIST_DIR}/CoreArrayTargets.cmake")
 
 check_required_components(CoreArray)

@@ -109,7 +109,6 @@ target_link_libraries(CoreArray PUBLIC Threads::Threads)
 # Sources live in cloud/ (kept out of the vendored src/ that
 # vendor-from-gdsfmt.sh overwrites).
 # ---------------------------------------------------------------------------
-set(COREARRAY_CLOUD_PC_REQUIRES "")
 if(COREARRAY_WITH_CLOUD)
     find_package(CURL REQUIRED)
 
@@ -150,8 +149,6 @@ if(COREARRAY_WITH_CLOUD)
         "GDSCLOUD_AZURE_ACCOUNT_FALLBACK=\"\"")
 
     target_compile_definitions(CoreArray PRIVATE COREARRAY_WITH_CLOUD)
-    # The C-API source also needs the macro to expose gds_open_cloud.
-    set(COREARRAY_CLOUD_PC_REQUIRES "libcurl")
     message(STATUS "CoreArray: cloud access ENABLED (libcurl + ${COREARRAY_CLOUD_CRYPTO})")
 else()
     message(STATUS "CoreArray: cloud access disabled")
@@ -174,7 +171,34 @@ install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/include/CoreArray
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/capi/corearray.h
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 
-# pkg-config (-> corearray.pc)
+# pkg-config (-> corearray.pc). A static library also needs its private
+# dependencies: the C++ runtime (for C programs), threads, and libcurl plus the
+# crypto library when cloud access is built.
+get_target_property(COREARRAY_LIBRARY_TYPE CoreArray TYPE)
+set(COREARRAY_PC_REQUIRES_PRIVATE "")
+set(COREARRAY_PC_LIBS_PRIVATE "")
+if(COREARRAY_LIBRARY_TYPE STREQUAL "STATIC_LIBRARY")
+    set(cxx_runtime ${CMAKE_CXX_IMPLICIT_LINK_LIBRARIES})
+    if(CMAKE_C_IMPLICIT_LINK_LIBRARIES)
+        list(REMOVE_ITEM cxx_runtime ${CMAKE_C_IMPLICIT_LINK_LIBRARIES})
+    endif()
+    foreach(lib IN LISTS cxx_runtime CMAKE_THREAD_LIBS_INIT)
+        if(lib MATCHES "^-" OR IS_ABSOLUTE "${lib}")
+            string(APPEND COREARRAY_PC_LIBS_PRIVATE " ${lib}")
+        else()
+            string(APPEND COREARRAY_PC_LIBS_PRIVATE " -l${lib}")
+        endif()
+    endforeach()
+    if(COREARRAY_WITH_CLOUD)
+        set(COREARRAY_PC_REQUIRES_PRIVATE "libcurl")
+        if(COREARRAY_CLOUD_CRYPTO STREQUAL "OpenSSL")
+            string(APPEND COREARRAY_PC_REQUIRES_PRIVATE " libcrypto")
+        elseif(COREARRAY_CLOUD_CRYPTO STREQUAL "BCrypt")
+            string(APPEND COREARRAY_PC_LIBS_PRIVATE " -lbcrypt")
+        endif()
+    endif()
+    string(STRIP "${COREARRAY_PC_LIBS_PRIVATE}" COREARRAY_PC_LIBS_PRIVATE)
+endif()
 configure_file(
     ${CMAKE_CURRENT_SOURCE_DIR}/cmake/corearray.pc.in
     ${CMAKE_CURRENT_BINARY_DIR}/corearray.pc @ONLY)
