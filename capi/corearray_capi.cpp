@@ -5,7 +5,7 @@
  * exceptions and reports them through a thread-local error string, so that no
  * exception ever crosses the C boundary.
  *
- * Part of libcorearray. LGPL-2.1.
+ * Part of libcorearray. LGPL-3.
  */
 #include "corearray.h"
 
@@ -161,6 +161,22 @@ CA_Node *CA_root(CA_File *file)
     })
 }
 
+int CA_filename(CA_File *file, char *buf, int bufsize)
+{
+    CA_TRY_INT({
+        if (!file) { set_error("file is NULL"); return -1; }
+        return copy_out(as_file(file)->FileName(), buf, bufsize);
+    })
+}
+
+int CA_is_readonly(CA_File *file)
+{
+    CA_TRY_INT({
+        if (!file) { set_error("file is NULL"); return -1; }
+        return as_file(file)->ReadOnly() ? 1 : 0;
+    })
+}
+
 /* ---- cloud -------------------------------------------------------------- */
 int CA_has_cloud(void)
 {
@@ -214,6 +230,26 @@ CA_Node *CA_child_by_name(CA_Node *folder, const char *name)
         if (!fd) { set_error("node is not a folder"); return NULL; }
         if (!name) { set_error("name is NULL"); return NULL; }
         return as_handle(fd->ObjItem(UTF8String(name)));
+    })
+}
+
+int CA_node_exists(CA_Node *folder, const char *name)
+{
+    CA_TRY_INT({
+        CdGDSAbsFolder *fd = dynamic_cast<CdGDSAbsFolder *>(as_obj(folder));
+        if (!fd) { set_error("node is not a folder"); return -1; }
+        if (!name) { set_error("name is NULL"); return -1; }
+        return fd->ObjItemEx(UTF8String(name)) ? 1 : 0;
+    })
+}
+
+CA_Node *CA_node_by_path(CA_Node *folder, const char *path)
+{
+    CA_TRY_PTR({
+        CdGDSAbsFolder *fd = dynamic_cast<CdGDSAbsFolder *>(as_obj(folder));
+        if (!fd) { set_error("node is not a folder"); return NULL; }
+        if (!path) { set_error("path is NULL"); return NULL; }
+        return as_handle(fd->PathEx(UTF8String(path)));  /* NULL if missing */
     })
 }
 
@@ -278,7 +314,19 @@ int CA_svtype(CA_Node *node)
     })
 }
 
-/* ---- read --------------------------------------------------------------- */
+int CA_storage(CA_Node *node, char *buf, int bufsize)
+{
+    CA_TRY_INT({
+        if (!node) { set_error("node is NULL"); return -1; }
+        CdAbstractArray *a = dynamic_cast<CdAbstractArray *>(as_obj(node));
+        if (a) return copy_out(a->dName(), buf, bufsize);
+        if (dynamic_cast<CdGDSAbsFolder *>(as_obj(node)))
+            return copy_out("folder", buf, bufsize);
+        return copy_out("", buf, bufsize);
+    })
+}
+
+/* ---- read (numeric) ----------------------------------------------------- */
 int CA_read_data(CA_Node *node, void *buf, int64_t n, CA_SVType out_svtype)
 {
     CA_TRY_INT({
@@ -289,6 +337,90 @@ int CA_read_data(CA_Node *node, void *buf, int64_t n, CA_SVType out_svtype)
         /* Start=NULL, Length=NULL => read the whole array. */
         a->ReadData(NULL, NULL, buf, (C_SVType)out_svtype);
         return 0;
+    })
+}
+
+int CA_read_data_sub(CA_Node *node, const int32_t *start, const int32_t *length,
+                     void *buf, int64_t n, CA_SVType out_svtype)
+{
+    CA_TRY_INT({
+        CdAbstractArray *a = dynamic_cast<CdAbstractArray *>(as_obj(node));
+        if (!a) { set_error("node is not an array"); return -1; }
+        if (!buf || !start || !length)
+        { set_error("buf/start/length is NULL"); return -1; }
+        int nd = a->DimCnt();
+        int64_t want = 1;
+        for (int i = 0; i < nd; i++) want *= length[i];
+        if (n < want) { set_error("buffer too small"); return -1; }
+        a->ReadData((const C_Int32 *)start, (const C_Int32 *)length, buf,
+                    (C_SVType)out_svtype);
+        return 0;
+    })
+}
+
+int CA_read_data_sel(CA_Node *node, const int32_t *start, const int32_t *length,
+                     const uint8_t *const *selection, void *buf, int64_t n,
+                     CA_SVType out_svtype)
+{
+    CA_TRY_INT({
+        CdAbstractArray *a = dynamic_cast<CdAbstractArray *>(as_obj(node));
+        if (!a) { set_error("node is not an array"); return -1; }
+        if (!buf || !start || !length || !selection)
+        { set_error("buf/start/length/selection is NULL"); return -1; }
+        int nd = a->DimCnt();
+        /* selected count = product over dims of the number of 1s in each mask */
+        int64_t want = 1;
+        for (int d = 0; d < nd; d++)
+        {
+            const uint8_t *m = selection[d];
+            int64_t kept = 0;
+            for (int32_t i = 0; i < length[d]; i++) if (m[i]) kept++;
+            want *= kept;
+        }
+        if (n < want) { set_error("buffer too small"); return -1; }
+        a->ReadDataEx((const C_Int32 *)start, (const C_Int32 *)length,
+                      (const C_BOOL *const *)selection, buf, (C_SVType)out_svtype);
+        return 0;
+    })
+}
+
+/* ---- read (string) ------------------------------------------------------ */
+int64_t CA_read_str(CA_Node *node, int64_t start, int64_t count,
+                    char *buf, int64_t bufsize, int32_t *lengths)
+{
+    CA_TRY_INT({
+        CdAbstractArray *a = dynamic_cast<CdAbstractArray *>(as_obj(node));
+        if (!a) { set_error("node is not an array"); return -1; }
+        if (a->DimCnt() != 1) { set_error("string read needs a 1-D array"); return -1; }
+        if (count < 0) { set_error("count is negative"); return -1; }
+
+        std::vector<UTF8String> tmp((size_t)count);
+        if (count > 0)
+        {
+            C_Int32 st = (C_Int32)start;
+            C_Int32 len = (C_Int32)count;
+            a->ReadData(&st, &len, &tmp[0], svStrUTF8);
+        }
+        int64_t total = 0;
+        int64_t off = 0;
+        bool full = false;  /* stop copying once one element doesn't fit, so the
+                               bytes written stay a contiguous in-order prefix */
+        for (int64_t i = 0; i < count; i++)
+        {
+            int32_t L = (int32_t)tmp[(size_t)i].size();
+            if (lengths) lengths[i] = L;
+            total += L;
+            if (buf && !full)
+            {
+                if (off + L <= bufsize)
+                {
+                    std::memcpy(buf + off, tmp[(size_t)i].data(), L);
+                    off += L;
+                }
+                else full = true;
+            }
+        }
+        return total;
     })
 }
 
@@ -315,6 +447,23 @@ CA_Node *CA_add_array(CA_Node *parent, const char *name, const char *storage)
     })
 }
 
+CA_Node *CA_add_array_dim(CA_Node *parent, const char *name, const char *storage,
+                          const int32_t *dims, int ndim)
+{
+    CA_TRY_PTR({
+        CdGDSAbsFolder *fd = dynamic_cast<CdGDSAbsFolder *>(as_obj(parent));
+        if (!fd) { set_error("parent is not a folder"); return NULL; }
+        if (!name) { set_error("name is NULL"); return NULL; }
+        if (ndim < 1 || !dims) { set_error("invalid dims"); return NULL; }
+        CdGDSObj *obj = new_array_for(storage);
+        if (!obj) { set_error("unsupported storage type"); return NULL; }
+        CdGDSObj *added = fd->AddObj(UTF8String(name), obj);
+        CdAbstractArray *a = dynamic_cast<CdAbstractArray *>(added);
+        if (a) a->ResetDim((const C_Int32 *)dims, ndim);
+        return as_handle(added);
+    })
+}
+
 int CA_append(CA_Node *node, const void *buf, int64_t n, CA_SVType in_svtype)
 {
     CA_TRY_INT({
@@ -322,6 +471,175 @@ int CA_append(CA_Node *node, const void *buf, int64_t n, CA_SVType in_svtype)
         if (!a) { set_error("node is not an array"); return -1; }
         if (!buf) { set_error("buf is NULL"); return -1; }
         a->Append(buf, (ssize_t)n, (C_SVType)in_svtype);
+        return 0;
+    })
+}
+
+int CA_write_data_sub(CA_Node *node, const int32_t *start, const int32_t *length,
+                      const void *buf, int64_t n, CA_SVType in_svtype)
+{
+    CA_TRY_INT({
+        CdAbstractArray *a = dynamic_cast<CdAbstractArray *>(as_obj(node));
+        if (!a) { set_error("node is not an array"); return -1; }
+        if (!buf || !start || !length)
+        { set_error("buf/start/length is NULL"); return -1; }
+        int nd = a->DimCnt();
+        int64_t want = 1;
+        for (int i = 0; i < nd; i++) want *= length[i];
+        if (n < want) { set_error("buffer too small"); return -1; }
+        a->WriteData((const C_Int32 *)start, (const C_Int32 *)length, buf,
+                     (C_SVType)in_svtype);
+        return 0;
+    })
+}
+
+int CA_delete_node(CA_Node *node)
+{
+    CA_TRY_INT({
+        CdGDSObj *o = as_obj(node);
+        if (!o) { set_error("node is NULL"); return -1; }
+        CdGDSFolder *parent = o->Folder();
+        if (!parent) { set_error("node has no parent (cannot delete root)"); return -1; }
+        parent->DeleteObj(o, true);
+        return 0;
+    })
+}
+
+int CA_set_compression(CA_Node *node, const char *mode)
+{
+    CA_TRY_INT({
+        CdAllocArray *a = dynamic_cast<CdAllocArray *>(as_obj(node));
+        if (!a) { set_error("node is not an array"); return -1; }
+        a->SetPackedMode(mode ? mode : "");
+        return 0;
+    })
+}
+
+int CA_finalize(CA_Node *node)
+{
+    CA_TRY_INT({
+        CdAllocArray *a = dynamic_cast<CdAllocArray *>(as_obj(node));
+        if (!a) { set_error("node is not an array"); return -1; }
+        a->CloseWriter();
+        return 0;
+    })
+}
+
+int CA_rename_node(CA_Node *node, const char *new_name)
+{
+    CA_TRY_INT({
+        if (!node || !new_name) { set_error("node/new_name is NULL"); return -1; }
+        as_obj(node)->SetName(UTF8String(new_name));
+        return 0;
+    })
+}
+
+/* ---- attributes --------------------------------------------------------- */
+int CA_attr_count(CA_Node *node)
+{
+    CA_TRY_INT({
+        if (!node) { set_error("node is NULL"); return -1; }
+        return (int)as_obj(node)->Attribute().Count();
+    })
+}
+
+int CA_attr_name(CA_Node *node, int i, char *buf, int bufsize)
+{
+    CA_TRY_INT({
+        if (!node) { set_error("node is NULL"); return -1; }
+        CdObjAttr &at = as_obj(node)->Attribute();
+        if (i < 0 || (size_t)i >= at.Count())
+        { set_error("attribute index out of range"); return -1; }
+        return copy_out(at.Names(i), buf, bufsize);
+    })
+}
+
+int CA_has_attr(CA_Node *node, const char *name)
+{
+    CA_TRY_INT({
+        if (!node || !name) { set_error("node/name is NULL"); return -1; }
+        return as_obj(node)->Attribute().HasName(UTF8String(name)) ? 1 : 0;
+    })
+}
+
+int CA_attr_type(CA_Node *node, const char *name)
+{
+    CA_TRY_INT({
+        if (!node || !name) { set_error("node/name is NULL"); return -1; }
+        CdObjAttr &at = as_obj(node)->Attribute();
+        if (!at.HasName(UTF8String(name))) return CA_ATTR_NONE;
+        CdAny &v = at[UTF8String(name)];
+        if (v.IsInt())    return CA_ATTR_INT;
+        if (v.IsFloat())  return CA_ATTR_FLOAT;
+        if (v.IsString()) return CA_ATTR_STR;
+        return CA_ATTR_NONE;
+    })
+}
+
+int64_t CA_attr_int(CA_Node *node, const char *name)
+{
+    CA_TRY_INT({
+        if (!node || !name) { set_error("node/name is NULL"); return 0; }
+        return (int64_t)as_obj(node)->Attribute()[UTF8String(name)].GetInt64();
+    })
+}
+
+double CA_attr_float(CA_Node *node, const char *name)
+{
+    try { clear_error();
+        if (!node || !name) { set_error("node/name is NULL"); return 0; }
+        return (double)as_obj(node)->Attribute()[UTF8String(name)].GetFloat64();
+    }
+    catch (std::exception &e) { set_error(e.what()); return 0; }
+    catch (...) { set_error("unknown C++ exception"); return 0; }
+}
+
+int CA_attr_str(CA_Node *node, const char *name, char *buf, int bufsize)
+{
+    CA_TRY_INT({
+        if (!node || !name) { set_error("node/name is NULL"); return -1; }
+        return copy_out(as_obj(node)->Attribute()[UTF8String(name)].GetStr8(),
+                        buf, bufsize);
+    })
+}
+
+/* Get (or create) the attribute slot for writing. */
+static CdAny &attr_slot(CdGDSObj *o, const char *name)
+{
+    CdObjAttr &at = o->Attribute();
+    UTF8String nm(name);
+    return at.HasName(nm) ? at[nm] : at.Add(nm);
+}
+
+int CA_attr_set_int(CA_Node *node, const char *name, int64_t value)
+{
+    CA_TRY_INT({
+        if (!node || !name) { set_error("node/name is NULL"); return -1; }
+        CdGDSObj *o = as_obj(node);
+        attr_slot(o, name).SetInt64((C_Int64)value);
+        o->Attribute().Changed();
+        return 0;
+    })
+}
+
+int CA_attr_set_float(CA_Node *node, const char *name, double value)
+{
+    CA_TRY_INT({
+        if (!node || !name) { set_error("node/name is NULL"); return -1; }
+        CdGDSObj *o = as_obj(node);
+        attr_slot(o, name).SetFloat64((C_Float64)value);
+        o->Attribute().Changed();
+        return 0;
+    })
+}
+
+int CA_attr_set_str(CA_Node *node, const char *name, const char *value)
+{
+    CA_TRY_INT({
+        if (!node || !name || !value) { set_error("node/name/value is NULL"); return -1; }
+        CdGDSObj *o = as_obj(node);
+        attr_slot(o, name).SetStr8(UTF8String(value));
+        o->Attribute().Changed();
         return 0;
     })
 }

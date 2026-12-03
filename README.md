@@ -93,6 +93,30 @@ See [`examples/capi_smoke.c`](examples/capi_smoke.c) for a full round-trip
 (create → write → reopen → read). Errors are reported via return values
 (`NULL` / `-1`) plus a thread-local `CA_last_error()`.
 
+The C API covers:
+
+- **files** — `CA_open`/`CA_close`/`CA_sync`/`CA_root` (local or, read-only,
+  cloud URLs); `CA_open_cloud` with credentials.
+- **navigation** — `CA_num_child`, `CA_child_by_index`/`_by_name`,
+  `CA_node_exists`, `CA_node_by_path` ("a/b/c"), `CA_name`, `CA_full_name`,
+  `CA_is_folder`; file info `CA_filename`, `CA_is_readonly`.
+- **array info** — `CA_dim_cnt`, `CA_dim`, `CA_total_count`, `CA_svtype`,
+  `CA_storage` (on-disk class name).
+- **read** — `CA_read_data` (whole array), `CA_read_data_sub` (hyperslab via
+  `start[]`/`length[]`), `CA_read_data_sel` (boolean-mask selection, for
+  genomic subsetting), `CA_read_str` (string arrays → packed UTF-8 + lengths).
+- **write / structure** — `CA_add_folder`, `CA_add_array`, `CA_add_array_dim`
+  (multi-dimensional), `CA_append`, `CA_write_data_sub`, `CA_set_compression`
+  + `CA_finalize` (write data → compress → finalize), `CA_rename_node`,
+  `CA_delete_node`.
+- **attributes** — `CA_attr_count`/`_name`/`_type`/`_has_attr`, typed getters
+  `CA_attr_int`/`_float`/`_str`, setters `CA_attr_set_int`/`_float`/`_str`.
+
+See [`examples/capi_ext.c`](examples/capi_ext.c) (hyperslabs, string reads,
+attributes, multi-dim create, delete) and
+[`examples/capi_ext2.c`](examples/capi_ext2.c) (compression, path lookup,
+rename, file utils, selection read) — both run locally and against cloud.
+
 #### Cloud access (read-only)
 
 When built with `COREARRAY_WITH_CLOUD` (the default), `CA_open()` transparently
@@ -146,4 +170,4 @@ scripts/vendor-cloud-from-gdscloud.sh /path/to/gdscloud
 
 ## License
 
-GNU Lesser General Public License v2.1 (see [LICENSE](LICENSE)).
+GNU Lesser General Public License v3 (see [LICENSE](LICENSE)).
