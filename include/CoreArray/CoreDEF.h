@@ -8,7 +8,7 @@
 //
 // CoreDEF.h: CoreArray library global macro
 //
-// Copyright (C) 2007-2020    Xiuwen Zheng
+// Copyright (C) 2007-2026    Xiuwen Zheng
 //
 // This file is part of CoreArray.
 //
@@ -29,7 +29,7 @@
  *	\file     CoreDEF.h
  *	\author   Xiuwen Zheng [zhengxwen@gmail.com]
  *	\version  1.0
- *	\date     2007-2020
+ *	\date     2007-2026
  *	\brief    CoreArray library global macro
  *	\details
 **/
@@ -336,7 +336,7 @@
 
 
 // ===========================================================================
-// C++ Version
+// C++ Versions
 // ===========================================================================
 
 #ifdef __cplusplus
@@ -347,8 +347,17 @@
 #   if __cplusplus >= 201402L
 #       define COREARRAY_CPP_V14
 #   endif
-#   if __cplusplus > 201402L
+#   if __cplusplus >= 201703L
 #       define COREARRAY_CPP_V17
+#   endif
+#   if __cplusplus >= 202002L
+#       define COREARRAY_CPP_V20
+#   endif
+#   if __cplusplus >= 202302L
+#       define COREARRAY_CPP_V23
+#   endif
+#   if __cplusplus >= 202612L
+#       define COREARRAY_CPP_V26
 #   endif
 #endif
 
@@ -494,7 +503,7 @@
 // Reference: 
 // ===========================================================================
 
-#ifdef __LP64__
+#if defined(__LP64__) || defined(_WIN64)
 #   define COREARRAY_REGISTER_BIT64
 #else
 #   define COREARRAY_REGISTER_BIT32
@@ -625,6 +634,13 @@
 #   define COREARRAY_LZCNT
 #endif
 
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#   define COREARRAY_SIMD_NEON
+#   ifndef COREARRAY_PREDEFINED_SIMD
+#       define COREARRAY_PREDEFINED_SIMD
+#   endif
+#endif
+
 
 #ifdef COREARRAY_SIMD_ATTR_ALIGN
 #   undef COREARRAY_SIMD_ATTR_ALIGN
@@ -634,7 +650,7 @@
 #   define COREARRAY_SIMD_ATTR_ALIGN    __attribute__((aligned(64)))
 #elif defined(__AVX__)
 #   define COREARRAY_SIMD_ATTR_ALIGN    __attribute__((aligned(32)))
-#elif defined(__SSE__)
+#elif defined(__SSE__) || defined(COREARRAY_SIMD_NEON)
 #   define COREARRAY_SIMD_ATTR_ALIGN    __attribute__((aligned(16)))
 #else
 #   define COREARRAY_SIMD_ATTR_ALIGN
@@ -659,6 +675,7 @@
 #       undef COREARRAY_SIMD_AVX512VL
 #       undef COREARRAY_SIMD_FMA
 #       undef COREARRAY_SIMD_FMA4
+#       undef COREARRAY_SIMD_NEON
 #   endif
 #endif
 
@@ -687,7 +704,7 @@
 #   if defined(COREARRAY_PLATFORM_UNIX)
 #
 #       if defined(COREARRAY_PLATFORM_MACOS)
-#           if defined(__i386__) || defined(__x86_64__) || defined(__arm__)
+#           if defined(__i386__) || defined(__x86_64__) || defined(__arm__) || defined(__aarch64__)
 #               define COREARRAY_ENDIAN_LITTLE
 #           elif defined(__ppc__) || defined(__ppc64__)
 #               define COREARRAY_ENDIAN_BIG
@@ -853,9 +870,16 @@
 // On the Intel x86, it supports mixing legacy codes that run with a 4-byte
 //   aligned stack with modern codes that keep a 16-byte stack for SSE
 //   compatibility.
-// Reference: https://gcc.gnu.org/onlinedocs/gcc-4.7.0/gcc/Function-Attributes.html#Function-Attributes
-// Q: need to check whether the platform is Intel x86?
-// TODO: need force_align_arg_pointer for AVX, AVX2? No document exists by now
+// Note: An explicit x86 check is not strictly needed here because __MINGW32__
+//   inherently targets x86/x86_64 on Windows, and GCC ignores the attribute on
+//   unsupported architectures.
+// Note: force_align_arg_pointer only guarantees 16-byte stack alignment (for
+//   SSE). It is NOT sufficient for AVX (32-byte) or AVX-512 (64-byte). However,
+//   no additional attribute is needed because: (1) AVX/AVX2 code is typically
+//   compiled for x86-64 where the ABI already mandates 16-byte alignment and
+//   the compiler handles wider alignment for local SIMD variables internally;
+//   (2) on 32-bit MinGW, GCC's -mavx already implies stack realignment for
+//   functions using AVX intrinsics.
 // ===========================================================================
 
 #ifdef COREARRAY_HAVE_CALL_ALIGN
