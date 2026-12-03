@@ -1,7 +1,7 @@
 CHANGES IN VERSION 1.2.0
 ========
 
-* update the CoreArray engine according to gdsfmt_v1.49
+* update the CoreArray engine according to gdsfmt_v1.50.1
 
 * CMake build replaces the Makefile; installs libCoreArray with a pkg-config
   file (`corearray.pc`) and a CMake package (`find_package(CoreArray)`,
