@@ -2,7 +2,7 @@
  * cloud_open.h -- internal C++ entry point for opening a GDS file from a
  * cloud URL. Implemented in cloud_open.cpp; called by the C API.
  *
- * Part of libcorearray. LGPL-2.1.
+ * Part of libcorearray. LGPL-3.
  */
 #ifndef COREARRAY_CLOUD_OPEN_H_
 #define COREARRAY_CLOUD_OPEN_H_

@@ -6,7 +6,7 @@
  *
  * Supported schemes: http://, https://, s3://, gs://, az://
  *
- * Part of libcorearray. LGPL-2.1.
+ * Part of libcorearray. LGPL-3.
  */
 #include <CoreArray/CoreArray.h>
 #include "cloud_stream.h"

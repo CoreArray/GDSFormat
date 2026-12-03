@@ -93,6 +93,30 @@ See [`examples/capi_smoke.c`](examples/capi_smoke.c) for a full round-trip
 (create → write → reopen → read). Errors are reported via return values
 (`NULL` / `-1`) plus a thread-local `gds_last_error()`.
 
+The C API covers:
+
+- **files** — `gds_open`/`gds_close`/`gds_sync`/`gds_root` (local or, read-only,
+  cloud URLs); `gds_open_cloud` with credentials.
+- **navigation** — `gds_num_child`, `gds_child_by_index`/`_by_name`,
+  `gds_node_exists`, `gds_node_by_path` ("a/b/c"), `gds_name`, `gds_full_name`,
+  `gds_is_folder`; file info `gds_filename`, `gds_is_readonly`.
+- **array info** — `gds_dim_cnt`, `gds_dim`, `gds_total_count`, `gds_svtype`,
+  `gds_storage` (on-disk class name).
+- **read** — `gds_read_data` (whole array), `gds_read_data_sub` (hyperslab via
+  `start[]`/`length[]`), `gds_read_data_sel` (boolean-mask selection, for
+  genomic subsetting), `gds_read_str` (string arrays → packed UTF-8 + lengths).
+- **write / structure** — `gds_add_folder`, `gds_add_array`, `gds_add_array_dim`
+  (multi-dimensional), `gds_append`, `gds_write_data_sub`, `gds_set_compression`
+  + `gds_finalize` (write data → compress → finalize), `gds_rename_node`,
+  `gds_delete_node`.
+- **attributes** — `gds_attr_count`/`_name`/`_type`/`_has_attr`, typed getters
+  `gds_attr_int`/`_float`/`_str`, setters `gds_attr_set_int`/`_float`/`_str`.
+
+See [`examples/capi_ext.c`](examples/capi_ext.c) (hyperslabs, string reads,
+attributes, multi-dim create, delete) and
+[`examples/capi_ext2.c`](examples/capi_ext2.c) (compression, path lookup,
+rename, file utils, selection read) — both run locally and against cloud.
+
 #### Cloud access (read-only)
 
 When built with `COREARRAY_WITH_CLOUD` (the default), `gds_open()` transparently
@@ -146,4 +170,4 @@ scripts/vendor-cloud-from-gdscloud.sh /path/to/gdscloud
 
 ## License
 
-GNU Lesser General Public License v2.1 (see [LICENSE](LICENSE)).
+GNU Lesser General Public License v3 (see [LICENSE](LICENSE)).
