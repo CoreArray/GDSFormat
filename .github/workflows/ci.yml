@@ -1,0 +1,100 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.os }}, ${{ matrix.shared == 'ON' && 'shared' || 'static' }}, cloud ${{ matrix.cloud }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, shared: 'ON',  cloud: 'ON'  }
+          - { os: ubuntu-latest, shared: 'OFF', cloud: 'ON'  }
+          - { os: ubuntu-latest, shared: 'ON',  cloud: 'OFF' }
+          - { os: macos-latest,  shared: 'ON',  cloud: 'ON'  }
+          - { os: macos-latest,  shared: 'OFF', cloud: 'ON'  }
+    env:
+      PREFIX: ${{ github.workspace }}/_install
+      HOMEBREW_NO_AUTO_UPDATE: 1
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          pkgs="pkg-config zlib1g-dev liblz4-dev liblzma-dev libcurl4-openssl-dev libssl-dev"
+          if [ "${{ matrix.shared }}" = OFF ]; then
+            # `pkg-config --static` also lists libcurl's private dependencies;
+            # libcurl4-openssl-dev does not pull in these two -dev packages.
+            pkgs="$pkgs libgpg-error-dev libunistring-dev"
+          fi
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends $pkgs
+
+      - name: Install dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install lz4 xz
+          command -v pkg-config || brew install pkgconf
+
+      - name: Configure
+        run: >
+          cmake -S . -B build
+          -DCMAKE_BUILD_TYPE=Release
+          -DCOREARRAY_BUILD_TESTS=ON
+          -DBUILD_SHARED_LIBS=${{ matrix.shared }}
+          -DCOREARRAY_WITH_CLOUD=${{ matrix.cloud }}
+          -DCMAKE_INSTALL_PREFIX="$PREFIX"
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --parallel 4 --label-exclude network
+
+      # Reads a public file on S3; retried, since a network hiccup is not a bug.
+      - name: Test cloud access
+        if: matrix.cloud == 'ON'
+        run: ctest --test-dir build --output-on-failure --label-regex network --repeat until-pass:3
+
+      - name: Install
+        run: cmake --install build
+
+      - name: Use the installed library with find_package
+        run: |
+          cmake -S tests/consumer -B build-consumer -DCMAKE_PREFIX_PATH="$PREFIX"
+          cmake --build build-consumer
+          cd build-consumer
+          ./capi_smoke
+          ./smoke_test
+
+      - name: Use the installed library with pkg-config
+        run: |
+          export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig"
+          if [ "${{ matrix.shared }}" = ON ]; then
+            flags="$(pkg-config --cflags --libs corearray) -Wl,-rpath,$(pkg-config --variable=libdir corearray)"
+          else
+            flags="$(pkg-config --static --cflags --libs corearray)"
+          fi
+          echo "$flags"
+          mkdir build-pc
+          cd build-pc
+          cc  ../examples/capi_smoke.c   $flags -o capi_smoke
+          c++ ../examples/smoke_test.cpp $flags -o smoke_test
+          ./capi_smoke
+          ./smoke_test
