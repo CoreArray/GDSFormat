@@ -105,31 +105,54 @@ target_link_libraries(CoreArray PUBLIC Threads::Threads)
 
 # ---------------------------------------------------------------------------
 # Cloud access (HTTP / S3 / GCS / Azure) -- vendored from gdscloud.
-# Provides read-only opening of GDS files over the network via libcurl, with
-# HMAC signing (S3/Azure) via OpenSSL. Sources live in cloud/ (kept out of the
-# vendored src/ that vendor-from-gdsfmt.sh overwrites).
+# Provides read-only opening of GDS files over the network via libcurl.
+# Sources live in cloud/ (kept out of the vendored src/ that
+# vendor-from-gdsfmt.sh overwrites).
 # ---------------------------------------------------------------------------
 set(COREARRAY_CLOUD_PC_REQUIRES "")
 if(COREARRAY_WITH_CLOUD)
     find_package(CURL REQUIRED)
-    find_package(OpenSSL REQUIRED)
 
     target_sources(CoreArray PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/cloud/cloud_stream.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/cloud/curl_backend.c
         ${CMAKE_CURRENT_SOURCE_DIR}/cloud/http_backend.c
         ${CMAKE_CURRENT_SOURCE_DIR}/cloud/s3_backend.c
         ${CMAKE_CURRENT_SOURCE_DIR}/cloud/gcs_backend.c
         ${CMAKE_CURRENT_SOURCE_DIR}/cloud/azure_backend.c
         ${CMAKE_CURRENT_SOURCE_DIR}/cloud/cloud_open.cpp)
     target_include_directories(CoreArray PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/cloud)
-    # Only libcrypto is needed (SHA-256 / HMAC-SHA256 for S3 & Azure request
-    # signing). TLS for https:// is handled inside libcurl, so libssl is not
-    # linked here.
-    target_link_libraries(CoreArray PRIVATE CURL::libcurl OpenSSL::Crypto)
+    target_link_libraries(CoreArray PRIVATE CURL::libcurl)
+
+    # SHA-256 / HMAC-SHA256 for signing S3 and Azure requests (see
+    # cloud/openssl_compat.h): the system CommonCrypto on macOS, BCrypt on
+    # Windows, and OpenSSL's libcrypto elsewhere. TLS for https:// is handled
+    # inside libcurl, so libssl is never linked here.
+    if(APPLE)
+        set(COREARRAY_CLOUD_CRYPTO "CommonCrypto")
+    elseif(WIN32)
+        target_link_libraries(CoreArray PRIVATE bcrypt)
+        set(COREARRAY_CLOUD_CRYPTO "BCrypt")
+    else()
+        find_package(OpenSSL REQUIRED)
+        target_link_libraries(CoreArray PRIVATE OpenSSL::Crypto)
+        set(COREARRAY_CLOUD_CRYPTO "OpenSSL")
+    endif()
+
+    # The cloud core's host-specific strings default to the gdscloud R package
+    # (cloud/cloud_stream.h): identify this library in the HTTP User-Agent and
+    # point error hints at the C API instead of R functions.
+    target_compile_definitions(CoreArray PRIVATE
+        "GDSCLOUD_USER_AGENT=\"libCoreArray/${PROJECT_VERSION} (+${PROJECT_HOMEPAGE_URL})\""
+        "GDSCLOUD_CONFIG_S3=\"gds_open_cloud()\""
+        "GDSCLOUD_CONFIG_GCS=\"gds_open_cloud()\""
+        "GDSCLOUD_CONFIG_AZURE=\"gds_open_cloud()\""
+        "GDSCLOUD_AZURE_ACCOUNT_FALLBACK=\"\"")
+
     target_compile_definitions(CoreArray PRIVATE COREARRAY_WITH_CLOUD)
     # The C-API source also needs the macro to expose gds_open_cloud.
     set(COREARRAY_CLOUD_PC_REQUIRES "libcurl")
-    message(STATUS "CoreArray: cloud access ENABLED (libcurl + OpenSSL)")
+    message(STATUS "CoreArray: cloud access ENABLED (libcurl + ${COREARRAY_CLOUD_CRYPTO})")
 else()
     message(STATUS "CoreArray: cloud access disabled")
 endif()

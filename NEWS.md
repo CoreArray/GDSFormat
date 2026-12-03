@@ -14,7 +14,8 @@ CHANGES IN VERSION 1.2.0
 * new stable C API (`corearray.h`, prefix `gds_`) for C and other languages via FFI
 
 * read-only cloud access to http(s)://, s3://, gs:// and az:// URLs via
-  libcurl, from the gdscloud package
+  libcurl, according to gdscloud_v0.99.7; S3 and Azure requests are signed
+  with CommonCrypto on macOS, BCrypt on Windows and OpenSSL elsewhere
 
 * the license text is now in LICENSE (LGPL-3) and LICENSE.GPL-3
 

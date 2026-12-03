@@ -1,15 +1,16 @@
 /*
  * cloud_open.cpp -- CoreArray-native glue for opening a GDS file from a cloud
  * URL. This replaces the R/SEXP glue in gdscloud's gdscloud.cpp: it wires the
- * vendored cloud stream (cloud_stream.c + the libcurl backends) to CoreArray's
- * CdCallbackStream and opens a read-only CdGDSFile from it.
+ * vendored cloud stream (cloud_stream.c + the generic libcurl backend and its
+ * providers) to CoreArray's CdCallbackStream and opens a read-only CdGDSFile
+ * from it.
  *
  * Supported schemes: http://, https://, s3://, gs://, az://
  *
  * Part of libcorearray. LGPL-3.
  */
 #include <CoreArray/CoreArray.h>
-#include "cloud_stream.h"
+#include "curl_backend.h"
 #include "corearray.h"
 
 #include <string>
@@ -17,30 +18,37 @@
 
 using namespace CoreArray;
 
-/* Backends are implemented in the vendored C files. */
+/* Providers are implemented in the vendored C files. Each one only resolves
+ * the request URL and adds its authentication headers; curl_backend.c does
+ * the transfers. A *_provider_create() returns NULL with a message in `err`
+ * on invalid input. */
 extern "C" {
 
-typedef struct HTTPBackendData HTTPBackendData;
-HTTPBackendData *http_backend_create(const char *url, const char *auth_header);
-extern CloudBackend http_backend_vtable;
+extern const CurlProvider http_provider;
+void *http_provider_create(const char *url, const char *auth,
+    char *err, size_t err_size);
 
-typedef struct S3BackendData S3BackendData;
-S3BackendData *s3_backend_create(const char *s3_url, const char *access_key,
-    const char *secret_key, const char *region, const char *session_token);
-extern CloudBackend s3_backend_vtable;
+extern const CurlProvider s3_provider;
+void *s3_provider_create(const char *url, const char *access_key,
+    const char *secret_key, const char *region, const char *session_token,
+    const char *endpoint, int path_style, char *err, size_t err_size);
 
-typedef struct GCSBackendData GCSBackendData;
-GCSBackendData *gcs_backend_create(const char *gs_url, const char *access_token);
-extern CloudBackend gcs_backend_vtable;
+extern const CurlProvider gcs_provider;
+void *gcs_provider_create(const char *url, const char *access_token,
+    char *err, size_t err_size);
 
-typedef struct AzureBackendData AzureBackendData;
-AzureBackendData *azure_backend_create(const char *az_url,
-    const char *account_name, const char *account_key, const char *sas_token);
-extern CloudBackend azure_backend_vtable;
+extern const CurlProvider azure_provider;
+void *azure_provider_create(const char *url, const char *account_name,
+    const char *account_key, const char *sas_token, const char *access_token,
+    const char *endpoint_suffix, const char *endpoint,
+    char *err, size_t err_size);
 
 } /* extern "C" */
 
 namespace {
+
+/* The providers take "" (not NULL) for an option that is not set. */
+inline const char *str_or_empty(const char *s) { return s ? s : ""; }
 
 /* ---- gdsfmt-style stream callbacks over a CloudStream ------------------- */
 ssize_t cb_read(void *ud, void *buf, ssize_t count)
@@ -85,37 +93,48 @@ CloudStream *make_stream(const char *url, const gds_cloud_options_t *opt,
     if (opt && opt->cache_size_mb > 0)
         cache = (long long)(opt->cache_size_mb * 1024 * 1024);
 
-    void *backend_data = NULL;
-    CloudBackend *vtable = NULL;
+    const gds_cloud_options_t none = gds_cloud_options_t();
+    if (!opt) opt = &none;
+
+    const CurlProvider *provider = NULL;
+    void *provider_data = NULL;
+    char msg[512] = "";
 
     if (!std::strncmp(url, "http://", 7) || !std::strncmp(url, "https://", 8))
     {
-        backend_data = http_backend_create(url,
-            opt ? opt->http_auth_header : NULL);
-        vtable = &http_backend_vtable;
+        provider = &http_provider;
+        provider_data = http_provider_create(url,
+            str_or_empty(opt->http_auth_header), msg, sizeof(msg));
     }
     else if (!std::strncmp(url, "s3://", 5))
     {
-        backend_data = s3_backend_create(url,
-            opt ? opt->s3_access_key : NULL,
-            opt ? opt->s3_secret_key : NULL,
-            opt ? opt->s3_region : NULL,
-            opt ? opt->s3_session_token : NULL);
-        vtable = &s3_backend_vtable;
+        provider = &s3_provider;
+        provider_data = s3_provider_create(url,
+            str_or_empty(opt->s3_access_key),
+            str_or_empty(opt->s3_secret_key),
+            str_or_empty(opt->s3_region),
+            str_or_empty(opt->s3_session_token),
+            "",     /* endpoint: the AWS regional endpoint */
+            -1,     /* path_style: automatic */
+            msg, sizeof(msg));
     }
     else if (!std::strncmp(url, "gs://", 5))
     {
-        backend_data = gcs_backend_create(url,
-            opt ? opt->gcs_access_token : NULL);
-        vtable = &gcs_backend_vtable;
+        provider = &gcs_provider;
+        provider_data = gcs_provider_create(url,
+            str_or_empty(opt->gcs_access_token), msg, sizeof(msg));
     }
     else if (!std::strncmp(url, "az://", 5))
     {
-        backend_data = azure_backend_create(url,
-            opt ? opt->azure_account : NULL,
-            opt ? opt->azure_key : NULL,
-            opt ? opt->azure_sas : NULL);
-        vtable = &azure_backend_vtable;
+        provider = &azure_provider;
+        provider_data = azure_provider_create(url,
+            str_or_empty(opt->azure_account),
+            str_or_empty(opt->azure_key),
+            str_or_empty(opt->azure_sas),
+            "",     /* access_token */
+            "",     /* endpoint_suffix: core.windows.net */
+            "",     /* endpoint */
+            msg, sizeof(msg));
     }
     else
     {
@@ -123,17 +142,26 @@ CloudStream *make_stream(const char *url, const gds_cloud_options_t *opt,
         return NULL;
     }
 
-    if (!backend_data)
+    if (!provider_data)
     {
-        err = std::string("failed to create cloud backend for ") + url;
+        err = std::string("invalid cloud URL '") + url + "': " +
+            (msg[0] ? msg : "out of memory");
         return NULL;
     }
 
-    CloudStream *cs = cloud_stream_create(url, vtable, backend_data,
+    /* takes ownership of provider_data, also when it fails */
+    CurlBackendData *bd = curl_backend_create(provider, provider_data);
+    if (!bd)
+    {
+        err = std::string("failed to initialize libcurl for ") + url;
+        return NULL;
+    }
+
+    CloudStream *cs = cloud_stream_create(url, &curl_backend_vtable, bd,
         CLOUD_BLOCK_SIZE, cache);
     if (!cs)
     {
-        vtable->close(backend_data);
+        curl_backend_vtable.close(bd);
         err = std::string("failed to create cloud stream for ") + url;
         return NULL;
     }

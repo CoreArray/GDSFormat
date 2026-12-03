@@ -18,15 +18,16 @@ The library links the system copies of these libraries:
 | lz4      | `liblz4-dev`    | `lz4-devel`      | `lz4`       | always            |
 | xz/lzma  | `liblzma-dev`   | `xz-devel`       | `xz`        | always            |
 | libcurl  | `libcurl4-openssl-dev` | `libcurl-devel` | `curl` | cloud access\*    |
-| libcrypto | `libssl-dev`   | `openssl-devel`  | `openssl`   | cloud access\*    |
+| libcrypto | `libssl-dev`   | `openssl-devel`  | not needed  | cloud access\*, Linux and other Unix |
 
 \* Cloud access (`COREARRAY_WITH_CLOUD`, on by default) can be turned off with
 `-DCOREARRAY_WITH_CLOUD=OFF`, dropping the libcurl/libcrypto requirement.
 
-Only **libcrypto** is linked, not libssl: it provides the SHA-256 / HMAC-SHA256
-used to sign authenticated S3 and Azure requests. TLS for `https://` is handled
-inside libcurl. (libcrypto ships in the same `-dev`/`openssl` package as
-libssl, so the install command is unchanged.)
+Authenticated S3 and Azure requests are signed with SHA-256 / HMAC-SHA256 from
+the platform's crypto library: CommonCrypto on macOS and BCrypt on Windows,
+both part of the system, and OpenSSL's **libcrypto** on Linux and other
+Unix-like systems. libssl is never linked: TLS for `https://` is handled
+inside libcurl. (libcrypto ships in the same `-dev` package as libssl.)
 
 Plus a C++11 compiler, CMake ≥ 3.16, and `pkg-config`.
 
