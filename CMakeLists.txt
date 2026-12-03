@@ -1,0 +1,182 @@
+cmake_minimum_required(VERSION 3.16)
+
+# Version tracks the CoreArray engine as shipped in the gdsfmt R package.
+project(CoreArray
+    VERSION 1.49.1
+    DESCRIPTION "C/C++ engine for CoreArray Genomic Data Structure (GDS) files"
+    HOMEPAGE_URL "https://github.com/zhengxwen/libcorearray"
+    LANGUAGES CXX C)
+
+# ---------------------------------------------------------------------------
+# Options
+# ---------------------------------------------------------------------------
+option(COREARRAY_USE_SYSTEM_ZLIB "Link the system zlib instead of a vendored copy" ON)
+option(COREARRAY_USE_SYSTEM_LZ4  "Link the system lz4 instead of a vendored copy"  ON)
+option(COREARRAY_USE_SYSTEM_LZMA "Link the system lzma (xz) instead of a vendored copy" ON)
+option(BUILD_SHARED_LIBS "Build a shared library (OFF builds a static library)" ON)
+option(COREARRAY_WITH_CLOUD "Build cloud (HTTP/S3/GCS/Azure) access; needs libcurl + OpenSSL" ON)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
+set(CMAKE_CXX_STANDARD 11)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+include(GNUInstallDirs)
+
+# ---------------------------------------------------------------------------
+# Sources
+# ---------------------------------------------------------------------------
+file(GLOB COREARRAY_CXX_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp")
+file(GLOB COREARRAY_C_SOURCES   CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.c")
+
+# The extern "C" wrapper lives in capi/ (NOT src/, which is overwritten by the
+# vendor-from-gdsfmt.sh re-sync). It provides the stable C ABI for FFI callers.
+set(COREARRAY_CAPI_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/capi/corearray_capi.cpp)
+
+add_library(CoreArray ${COREARRAY_CXX_SOURCES} ${COREARRAY_C_SOURCES} ${COREARRAY_CAPI_SOURCE})
+add_library(CoreArray::CoreArray ALIAS CoreArray)
+
+target_include_directories(CoreArray
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/capi>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include/CoreArray)
+
+# Stamp the C-API version with the project version.
+set_source_files_properties(${COREARRAY_CAPI_SOURCE} PROPERTIES
+    COMPILE_DEFINITIONS "COREARRAY_CAPI_VERSION=\"${PROJECT_VERSION}\"")
+
+# Large-file support; matches the gdsfmt build flags.
+target_compile_definitions(CoreArray PUBLIC _FILE_OFFSET_BITS=64)
+
+set_target_properties(CoreArray PROPERTIES
+    VERSION   ${PROJECT_VERSION}
+    SOVERSION ${PROJECT_VERSION_MAJOR}
+    OUTPUT_NAME CoreArray)
+
+# ---------------------------------------------------------------------------
+# Compression backends
+#
+# The engine selects between vendored and system copies of zlib / lz4 / lzma
+# via the COREARRAY_USE_*_EXT macros in dStream.h. Vendored copies are not
+# shipped in this repository, so the system libraries are required.
+# ---------------------------------------------------------------------------
+include(FindPkgConfig)
+
+# zlib
+if(COREARRAY_USE_SYSTEM_ZLIB)
+    find_package(ZLIB REQUIRED)
+    target_link_libraries(CoreArray PUBLIC ZLIB::ZLIB)
+    # PUBLIC: the installed dStream.h must also select the system copy, since no
+    # vendored zlib headers are shipped alongside the public headers.
+    target_compile_definitions(CoreArray PUBLIC COREARRAY_USE_ZLIB_EXT)
+else()
+    message(FATAL_ERROR "Vendored zlib is not bundled; set COREARRAY_USE_SYSTEM_ZLIB=ON")
+endif()
+
+# lz4
+if(COREARRAY_USE_SYSTEM_LZ4)
+    pkg_check_modules(LZ4 REQUIRED IMPORTED_TARGET liblz4)
+    target_link_libraries(CoreArray PUBLIC PkgConfig::LZ4)
+    target_compile_definitions(CoreArray PUBLIC COREARRAY_USE_LZ4_EXT)
+else()
+    message(FATAL_ERROR "Vendored lz4 is not bundled; set COREARRAY_USE_SYSTEM_LZ4=ON")
+endif()
+
+# lzma (xz)
+if(COREARRAY_USE_SYSTEM_LZMA)
+    pkg_check_modules(LZMA REQUIRED IMPORTED_TARGET liblzma)
+    target_link_libraries(CoreArray PUBLIC PkgConfig::LZMA)
+    target_compile_definitions(CoreArray PUBLIC COREARRAY_USE_LZMA_EXT)
+else()
+    message(FATAL_ERROR "Vendored lzma is not bundled; set COREARRAY_USE_SYSTEM_LZMA=ON")
+endif()
+
+# Threads (dParallel)
+set(THREADS_PREFER_PTHREAD_FLAG ON)
+find_package(Threads REQUIRED)
+target_link_libraries(CoreArray PUBLIC Threads::Threads)
+
+# ---------------------------------------------------------------------------
+# Cloud access (HTTP / S3 / GCS / Azure) -- vendored from gdscloud.
+# Provides read-only opening of GDS files over the network via libcurl, with
+# HMAC signing (S3/Azure) via OpenSSL. Sources live in cloud/ (kept out of the
+# vendored src/ that vendor-from-gdsfmt.sh overwrites).
+# ---------------------------------------------------------------------------
+set(COREARRAY_CLOUD_PC_REQUIRES "")
+if(COREARRAY_WITH_CLOUD)
+    find_package(CURL REQUIRED)
+    find_package(OpenSSL REQUIRED)
+
+    target_sources(CoreArray PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/cloud/cloud_stream.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/cloud/http_backend.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/cloud/s3_backend.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/cloud/gcs_backend.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/cloud/azure_backend.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/cloud/cloud_open.cpp)
+    target_include_directories(CoreArray PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/cloud)
+    # Only libcrypto is needed (SHA-256 / HMAC-SHA256 for S3 & Azure request
+    # signing). TLS for https:// is handled inside libcurl, so libssl is not
+    # linked here.
+    target_link_libraries(CoreArray PRIVATE CURL::libcurl OpenSSL::Crypto)
+    target_compile_definitions(CoreArray PRIVATE COREARRAY_WITH_CLOUD)
+    # The C-API source also needs the macro to expose gds_open_cloud.
+    set(COREARRAY_CLOUD_PC_REQUIRES "libcurl")
+    message(STATUS "CoreArray: cloud access ENABLED (libcurl + OpenSSL)")
+else()
+    message(STATUS "CoreArray: cloud access disabled")
+endif()
+
+# ---------------------------------------------------------------------------
+# Install: library, headers, pkg-config, CMake package config
+# ---------------------------------------------------------------------------
+install(TARGETS CoreArray
+    EXPORT CoreArrayTargets
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+
+install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/include/CoreArray
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+    FILES_MATCHING PATTERN "*.h")
+
+# The stable C API header.
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/capi/corearray.h
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+
+# pkg-config (-> corearray.pc)
+configure_file(
+    ${CMAKE_CURRENT_SOURCE_DIR}/cmake/corearray.pc.in
+    ${CMAKE_CURRENT_BINARY_DIR}/corearray.pc @ONLY)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/corearray.pc
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
+
+# CMake package config (-> find_package(CoreArray))
+include(CMakePackageConfigHelpers)
+set(COREARRAY_CMAKE_DIR ${CMAKE_INSTALL_LIBDIR}/cmake/CoreArray)
+
+install(EXPORT CoreArrayTargets
+    FILE CoreArrayTargets.cmake
+    NAMESPACE CoreArray::
+    DESTINATION ${COREARRAY_CMAKE_DIR})
+
+configure_package_config_file(
+    ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CoreArrayConfig.cmake.in
+    ${CMAKE_CURRENT_BINARY_DIR}/CoreArrayConfig.cmake
+    INSTALL_DESTINATION ${COREARRAY_CMAKE_DIR})
+
+write_basic_package_version_file(
+    ${CMAKE_CURRENT_BINARY_DIR}/CoreArrayConfigVersion.cmake
+    VERSION ${PROJECT_VERSION}
+    COMPATIBILITY SameMajorVersion)
+
+install(FILES
+    ${CMAKE_CURRENT_BINARY_DIR}/CoreArrayConfig.cmake
+    ${CMAKE_CURRENT_BINARY_DIR}/CoreArrayConfigVersion.cmake
+    DESTINATION ${COREARRAY_CMAKE_DIR})
