@@ -204,6 +204,48 @@ gds_file_t *gds_open_cloud(const char *url, const gds_cloud_options_t *opt)
 #endif
 }
 
+int gds_cloud_set_timeouts(int connect_timeout, int low_speed_time)
+{
+#ifdef COREARRAY_WITH_CLOUD
+    GDS_TRY_INT({
+        SetCloudTimeouts(connect_timeout, low_speed_time);
+        return 0;
+    })
+#else
+    (void)connect_timeout; (void)low_speed_time;
+    set_error("libcorearray was built without cloud support");
+    return -1;
+#endif
+}
+
+int gds_cloud_set_max_retries(int max_retries)
+{
+#ifdef COREARRAY_WITH_CLOUD
+    GDS_TRY_INT({
+        SetCloudMaxRetries(max_retries);
+        return 0;
+    })
+#else
+    (void)max_retries;
+    set_error("libcorearray was built without cloud support");
+    return -1;
+#endif
+}
+
+int gds_cloud_set_ca_bundle(const char *path)
+{
+#ifdef COREARRAY_WITH_CLOUD
+    GDS_TRY_INT({
+        if (!SetCloudCABundle(path)) { set_error("out of memory"); return -1; }
+        return 0;
+    })
+#else
+    (void)path;
+    set_error("libcorearray was built without cloud support");
+    return -1;
+#endif
+}
+
 /* ---- navigation --------------------------------------------------------- */
 int gds_num_child(gds_node_t *folder)
 {

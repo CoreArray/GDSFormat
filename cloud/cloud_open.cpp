@@ -108,15 +108,26 @@ CloudStream *make_stream(const char *url, const gds_cloud_options_t *opt,
     }
     else if (!std::strncmp(url, "s3://", 5))
     {
+        int path_style;   /* as s3_provider_create() expects it */
+        switch (opt->s3_path_style)
+        {
+            case GDS_S3_STYLE_AUTO:           path_style = -1; break;
+            case GDS_S3_STYLE_PATH:           path_style =  1; break;
+            case GDS_S3_STYLE_VIRTUAL_HOSTED: path_style =  0; break;
+            default:
+                err = "invalid s3_path_style " +
+                    std::to_string(opt->s3_path_style) +
+                    " (expected a gds_s3_style_t)";
+                return NULL;
+        }
         provider = &s3_provider;
         provider_data = s3_provider_create(url,
             str_or_empty(opt->s3_access_key),
             str_or_empty(opt->s3_secret_key),
             str_or_empty(opt->s3_region),
             str_or_empty(opt->s3_session_token),
-            "",     /* endpoint: the AWS regional endpoint */
-            -1,     /* path_style: automatic */
-            msg, sizeof(msg));
+            str_or_empty(opt->s3_endpoint),
+            path_style, msg, sizeof(msg));
     }
     else if (!std::strncmp(url, "gs://", 5))
     {
@@ -131,9 +142,9 @@ CloudStream *make_stream(const char *url, const gds_cloud_options_t *opt,
             str_or_empty(opt->azure_account),
             str_or_empty(opt->azure_key),
             str_or_empty(opt->azure_sas),
-            "",     /* access_token */
-            "",     /* endpoint_suffix: core.windows.net */
-            "",     /* endpoint */
+            str_or_empty(opt->azure_access_token),
+            str_or_empty(opt->azure_endpoint_suffix),
+            str_or_empty(opt->azure_endpoint),
             msg, sizeof(msg));
     }
     else
@@ -144,7 +155,7 @@ CloudStream *make_stream(const char *url, const gds_cloud_options_t *opt,
 
     if (!provider_data)
     {
-        err = std::string("invalid cloud URL '") + url + "': " +
+        err = std::string("cannot open '") + url + "': " +
             (msg[0] ? msg : "out of memory");
         return NULL;
     }
@@ -207,6 +218,21 @@ CdGDSFile *OpenCloudGDS(const char *url, const gds_cloud_options_t *opt,
         if (file) delete file; else cloud_stream_close(cs);
         return NULL;
     }
+}
+
+void SetCloudTimeouts(long connect_timeout, long low_speed_time)
+{
+    cloud_set_timeouts(connect_timeout, low_speed_time);
+}
+
+void SetCloudMaxRetries(int max_retries)
+{
+    cloud_set_max_retries(max_retries);
+}
+
+bool SetCloudCABundle(const char *path)
+{
+    return cloud_set_ca_bundle(path) == 0;
 }
 
 } /* namespace CoreArray */

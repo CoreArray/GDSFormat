@@ -20,6 +20,12 @@ class CdGDSFile;
 CdGDSFile *OpenCloudGDS(const char *url, const gds_cloud_options_t *opt,
     std::string &err);
 
+/* Process-wide transfer settings, wrapping the vendored cloud core; see
+ * gds_cloud_set_timeouts() etc. in corearray.h. */
+void SetCloudTimeouts(long connect_timeout, long low_speed_time);
+void SetCloudMaxRetries(int max_retries);
+bool SetCloudCABundle(const char *path);   /* false if out of memory */
+
 } /* namespace CoreArray */
 
 #endif /* COREARRAY_CLOUD_OPEN_H_ */

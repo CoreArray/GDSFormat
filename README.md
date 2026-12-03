@@ -98,7 +98,8 @@ See [`examples/capi_smoke.c`](examples/capi_smoke.c) for a full round-trip
 The C API covers:
 
 - **files** — `gds_open`/`gds_close`/`gds_sync`/`gds_root` (local or, read-only,
-  cloud URLs); `gds_open_cloud` with credentials.
+  cloud URLs); `gds_open_cloud` with credentials and endpoints;
+  `gds_cloud_set_timeouts`/`_max_retries`/`_ca_bundle`.
 - **navigation** — `gds_num_child`, `gds_child_by_index`/`_by_name`,
   `gds_node_exists`, `gds_node_by_path` ("a/b/c"), `gds_name`, `gds_full_name`,
   `gds_is_folder`; file info `gds_filename`, `gds_is_readonly`.
@@ -132,10 +133,35 @@ gds_file_t *f = gds_open("s3://gds-stat/download/hapmap/hapmap_r23a.gds", GDS_RE
 gds_close(f);
 ```
 
-For authenticated buckets, use `gds_open_cloud(url, &opts)` with a
-`gds_cloud_options_t` (S3 keys, GCS token, Azure account/key, or an HTTP auth
-header). `gds_has_cloud()` reports whether cloud support was compiled in.
-See [`examples/cloud_smoke.c`](examples/cloud_smoke.c).
+For authenticated buckets or other endpoints, use `gds_open_cloud(url, &opts)`
+with a zero-initialized `gds_cloud_options_t`, setting only what you need:
+
+- **HTTP(S)** — `http_auth_header`.
+- **S3** — `s3_access_key`/`s3_secret_key`/`s3_session_token`, `s3_region`;
+  `s3_endpoint` and `s3_path_style` for S3-compatible services (MinIO, Ceph
+  RGW, Cloudflare R2, …).
+- **GCS** — `gcs_access_token`.
+- **Azure** — `azure_account` with `azure_key`, `azure_sas` or
+  `azure_access_token` (Microsoft Entra ID); `azure_endpoint_suffix` for
+  sovereign clouds, `azure_endpoint` for the Azurite emulator or a
+  self-hosted endpoint.
+- **all** — `cache_size_mb`.
+
+```c
+gds_cloud_options_t opt;
+memset(&opt, 0, sizeof opt);
+opt.s3_endpoint   = "http://localhost:9000";   /* e.g. MinIO */
+opt.s3_access_key = "...";
+opt.s3_secret_key = "...";
+gds_file_t *f = gds_open_cloud("s3://bucket/data.gds", &opt);
+```
+
+Process-wide transfer settings: `gds_cloud_set_timeouts`,
+`gds_cloud_set_max_retries` (transient failures are retried with exponential
+back-off) and `gds_cloud_set_ca_bundle` (a PEM file of CA certificates, for a
+libcurl whose built-in CA path does not exist on the system).
+`gds_has_cloud()` reports whether cloud support was compiled in. See
+[`examples/cloud_smoke.c`](examples/cloud_smoke.c).
 
 ### C++ API (full engine)
 
