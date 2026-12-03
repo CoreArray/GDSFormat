@@ -1,6 +1,7 @@
-# libcorearray
+# GDSFormat (libCoreArray)
 
-C/C++ interface to the CoreArray Genomic Data Structure (GDS) file format.
+C/C++ library for reading and writing CoreArray Genomic Data Structure (GDS)
+files.
 
 This is the CoreArray storage engine — the same code that powers the
 [gdsfmt](https://github.com/zhengxwen/gdsfmt) R package — packaged as a
@@ -167,6 +168,16 @@ Two reproducible vendoring scripts pull code from the upstream R packages:
 scripts/vendor-from-gdsfmt.sh      /path/to/gdsfmt
 scripts/vendor-cloud-from-gdscloud.sh /path/to/gdscloud
 ```
+
+## History
+
+This repository started in 2015 as a standalone C/C++ release of the CoreArray
+engine from gdsfmt, built with a Makefile and bundled copies of zlib, LZ4 and
+XZ. Its last release in that form was 1.1.2 (2021, from gdsfmt 1.28.0).
+
+In 2026 the engine was repackaged as *libcorearray*, which added the CMake
+build, the C API and cloud access, and that work was merged back here as
+version 1.2.0. See [NEWS.md](NEWS.md) for the list of changes.
 
 ## License
 

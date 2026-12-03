@@ -59,7 +59,7 @@ typedef struct gds_file gds_file_t;   /* a GDS file               */
 typedef struct gds_node gds_node_t;   /* a node (folder or array) */
 
 /* ---- library ------------------------------------------------------------ */
-/* Library version string, e.g. "1.49.1". */
+/* Library version string, e.g. "1.2.0". */
 const char *gds_version(void);
 /* Last error message on the current thread ("" if none). */
 const char *gds_last_error(void);
