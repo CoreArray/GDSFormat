@@ -1,0 +1,15 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+
+find_dependency(ZLIB)
+find_dependency(Threads)
+
+# lz4 and lzma are located through pkg-config, mirroring the build.
+find_dependency(PkgConfig)
+pkg_check_modules(LZ4  REQUIRED IMPORTED_TARGET liblz4)
+pkg_check_modules(LZMA REQUIRED IMPORTED_TARGET liblzma)
+
+include("${CMAKE_CURRENT_LIST_DIR}/CoreArrayTargets.cmake")
+
+check_required_components(CoreArray)
