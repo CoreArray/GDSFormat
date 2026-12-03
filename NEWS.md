@@ -7,6 +7,9 @@ CHANGES IN VERSION 1.2.0
   file (`corearray.pc`) and a CMake package (`find_package(CoreArray)`,
   target `CoreArray::CoreArray`)
 
+* tests run with `ctest` (`-DCOREARRAY_BUILD_TESTS=ON`); GitHub Actions CI on
+  Linux and macOS
+
 * public headers are installed under `include/CoreArray/`
 
 * links the system zlib, lz4 and xz/lzma instead of bundled copies

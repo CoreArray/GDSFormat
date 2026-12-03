@@ -15,7 +15,8 @@ option(COREARRAY_USE_SYSTEM_ZLIB "Link the system zlib instead of a vendored cop
 option(COREARRAY_USE_SYSTEM_LZ4  "Link the system lz4 instead of a vendored copy"  ON)
 option(COREARRAY_USE_SYSTEM_LZMA "Link the system lzma (xz) instead of a vendored copy" ON)
 option(BUILD_SHARED_LIBS "Build a shared library (OFF builds a static library)" ON)
-option(COREARRAY_WITH_CLOUD "Build cloud (HTTP/S3/GCS/Azure) access; needs libcurl + OpenSSL" ON)
+option(COREARRAY_WITH_CLOUD "Build cloud (HTTP/S3/GCS/Azure) access; needs libcurl, and OpenSSL except on macOS and Windows" ON)
+option(COREARRAY_BUILD_TESTS "Build the tests and examples; run them with ctest" OFF)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
@@ -228,3 +229,11 @@ install(FILES
     ${CMAKE_CURRENT_BINARY_DIR}/CoreArrayConfig.cmake
     ${CMAKE_CURRENT_BINARY_DIR}/CoreArrayConfigVersion.cmake
     DESTINATION ${COREARRAY_CMAKE_DIR})
+
+# ---------------------------------------------------------------------------
+# Tests
+# ---------------------------------------------------------------------------
+if(COREARRAY_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()

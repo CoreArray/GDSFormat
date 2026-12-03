@@ -1,5 +1,7 @@
 # GDSFormat (libCoreArray)
 
+[![CI](https://github.com/CoreArray/GDSFormat/actions/workflows/ci.yml/badge.svg)](https://github.com/CoreArray/GDSFormat/actions/workflows/ci.yml)
+
 C/C++ library for reading and writing CoreArray Genomic Data Structure (GDS)
 files.
 
@@ -56,6 +58,22 @@ This installs:
 | `COREARRAY_USE_SYSTEM_ZLIB`   | `ON`    | Link system zlib                     |
 | `COREARRAY_USE_SYSTEM_LZ4`    | `ON`    | Link system lz4                      |
 | `COREARRAY_USE_SYSTEM_LZMA`   | `ON`    | Link system xz/lzma                  |
+| `COREARRAY_WITH_CLOUD`        | `ON`    | Cloud access (needs libcurl)         |
+| `COREARRAY_BUILD_TESTS`       | `OFF`   | Build the tests and examples         |
+
+### Tests
+
+```sh
+cmake -S . -B build -DCOREARRAY_BUILD_TESTS=ON
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
+
+The tests run the programs in `examples/` and read the files in
+`examples/data/`. Tests labelled `network` read a public file on S3; skip them
+with `ctest -LE network`. CI runs the tests on Linux and macOS, for shared and
+static builds, and builds the examples against the installed library with
+`find_package` and `pkg-config`.
 
 ## Using the library
 
