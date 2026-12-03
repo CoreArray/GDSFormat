@@ -59,7 +59,7 @@ typedef struct CA_File CA_File;   /* a GDS file               */
 typedef struct CA_Node CA_Node;   /* a node (folder or array) */
 
 /* ---- library ------------------------------------------------------------ */
-/* Library version string, e.g. "1.49.1". */
+/* Library version string, e.g. "1.2.0". */
 const char *CA_version(void);
 /* Last error message on the current thread ("" if none). */
 const char *CA_last_error(void);

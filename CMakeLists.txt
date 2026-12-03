@@ -1,10 +1,11 @@
 cmake_minimum_required(VERSION 3.16)
 
-# Version tracks the CoreArray engine as shipped in the gdsfmt R package.
+# The library's own version, independent of gdsfmt; NEWS.md records which
+# gdsfmt release the engine comes from.
 project(CoreArray
-    VERSION 1.49.1
+    VERSION 1.2.0
     DESCRIPTION "C/C++ engine for CoreArray Genomic Data Structure (GDS) files"
-    HOMEPAGE_URL "https://github.com/zhengxwen/libcorearray"
+    HOMEPAGE_URL "https://github.com/CoreArray/GDSFormat"
     LANGUAGES CXX C)
 
 # ---------------------------------------------------------------------------

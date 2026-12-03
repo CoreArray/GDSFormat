@@ -1,3 +1,26 @@
+CHANGES IN VERSION 1.2.0
+========
+
+* update the CoreArray engine according to gdsfmt_v1.49
+
+* CMake build replaces the Makefile; installs libCoreArray with a pkg-config
+  file (`corearray.pc`) and a CMake package (`find_package(CoreArray)`,
+  target `CoreArray::CoreArray`)
+
+* public headers are installed under `include/CoreArray/`
+
+* links the system zlib, lz4 and xz/lzma instead of bundled copies
+
+* new stable C API (`corearray.h`) for C and other languages via FFI
+
+* read-only cloud access to http(s)://, s3://, gs:// and az:// URLs via
+  libcurl, from the gdscloud package
+
+* the license text is now in LICENSE (LGPL-3) and LICENSE.GPL-3
+
+* GenoGDS is removed
+
+
 CHANGES IN VERSION 1.1.2 (2021-09-20)
 ========
 
