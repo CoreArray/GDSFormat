@@ -3080,7 +3080,7 @@ SIZE64 CdBlockStream::GetSize() const
 
 void CdBlockStream::SetSize(SIZE64 NewSize)
 {
-	if ((0<=NewSize) && (NewSize!=fBlockSize))
+	if ((0<=NewSize) && (NewSize!=(SIZE64)fBlockSize))
 	{
 		if (NewSize > fBlockCapacity)
 			fCollection._IncStreamSize(*this, NewSize);
@@ -3099,7 +3099,7 @@ void CdBlockStream::SetSize(SIZE64 NewSize)
 
 void CdBlockStream::SetSizeOnly(SIZE64 NewSize)
 {
-	if ((0<=NewSize) && (NewSize!=fBlockSize))
+	if ((0<=NewSize) && (NewSize!=(SIZE64)fBlockSize))
 	{
 		if (NewSize > fBlockCapacity)
 		{
@@ -3128,6 +3128,12 @@ int CdBlockStream::ListCount() const
 	TBlockInfo *p = fList;
 	while (p != NULL) { p = p->Next; rv++; }
 	return rv;
+}
+
+void CdBlockStream::EnsureBlock()
+{
+	if (!fList && !fCollection.fReadOnly && fCollection.fStream)
+		fCollection._IncStreamSize(*this, 0);
 }
 
 void CdBlockStream::SyncSizeInfo()

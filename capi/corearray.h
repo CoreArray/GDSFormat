@@ -85,19 +85,46 @@ int gds_is_readonly(gds_file_t *file);
 /* 1 if libcorearray was built with cloud (libcurl) support, else 0. */
 int gds_has_cloud(void);
 
+/* How an s3:// URL is mapped to a request URL (gds_cloud_options_t field
+ * `s3_path_style`). */
+typedef enum {
+    GDS_S3_STYLE_AUTO           = 0,  /* path-style for a custom s3_endpoint,
+                                         virtual-hosted for AWS             */
+    GDS_S3_STYLE_PATH           = 1,  /* https://host/bucket/key            */
+    GDS_S3_STYLE_VIRTUAL_HOSTED = 2   /* https://bucket.host/key            */
+} gds_s3_style_t;
+
 /* Credentials / tuning for opening a cloud-hosted GDS file. Every field may be
- * NULL or 0: that selects anonymous access and the default cache size. Only
- * the fields relevant to the URL scheme are used. */
+ * NULL or 0: that selects anonymous access, the default endpoints and the
+ * default cache size. Only the fields relevant to the URL scheme are used. */
 typedef struct {
-    const char *http_auth_header;  /* http(s): full "Authorization: ..." value */
-    const char *s3_access_key;     /* s3 */
+    /* http(s):// */
+    const char *http_auth_header;  /* full "Authorization: ..." value */
+    /* s3:// */
+    const char *s3_access_key;
     const char *s3_secret_key;
-    const char *s3_region;
+    const char *s3_region;         /* NULL => "us-east-1" */
     const char *s3_session_token;
-    const char *gcs_access_token;  /* gs */
-    const char *azure_account;     /* az */
-    const char *azure_key;
-    const char *azure_sas;
+    const char *s3_endpoint;       /* "https://host[:port][/prefix]" of an
+                                      S3-compatible service (MinIO, Ceph RGW,
+                                      Cloudflare R2, ...); NULL => AWS */
+    int s3_path_style;             /* a gds_s3_style_t */
+    /* gs:// */
+    const char *gcs_access_token;  /* OAuth2 access token */
+    /* az:// */
+    const char *azure_account;     /* storage account name */
+    const char *azure_key;         /* account key (Shared Key signing) */
+    const char *azure_sas;         /* SAS token */
+    const char *azure_access_token;     /* OAuth2 / Microsoft Entra ID token */
+    const char *azure_endpoint_suffix;  /* DNS suffix of the blob service for
+                                           sovereign clouds, e.g.
+                                           "blob.core.chinacloudapi.cn";
+                                           NULL => "blob.core.windows.net" */
+    const char *azure_endpoint;         /* full base URL, e.g. the Azurite
+                                           emulator "http://127.0.0.1:10000/
+                                           devstoreaccount1"; overrides
+                                           azure_endpoint_suffix */
+    /* all schemes */
     double cache_size_mb;          /* 0 => library default (64 MB) */
 } gds_cloud_options_t;
 
@@ -105,6 +132,23 @@ typedef struct {
  * az://). `opt` may be NULL for anonymous access with default cache. Returns
  * NULL on error (see gds_last_error); also fails if built without cloud support. */
 gds_file_t *gds_open_cloud(const char *url, const gds_cloud_options_t *opt);
+
+/* Process-wide settings for cloud transfers, used by every request made
+ * after the call. Set them before opening files, not while another thread is
+ * reading a cloud file. Each returns 0, or -1 on error (see gds_last_error),
+ * e.g. if built without cloud support. */
+/* Timeouts in seconds: `connect_timeout` (default 30) for establishing a
+ * connection, `low_speed_time` (default 60) to abort a transfer that stays
+ * below 1 byte/s for that long. A value <= 0 keeps the current setting. */
+int gds_cloud_set_timeouts(int connect_timeout, int low_speed_time);
+/* How many times a transient failure (connection reset, timeout, HTTP 408,
+ * 429 or 5xx) is retried, with exponential back-off (default 3; 0 disables
+ * retrying). A negative value keeps the current setting. */
+int gds_cloud_set_max_retries(int max_retries);
+/* A PEM file of CA certificates used to verify TLS peers, e.g. for a libcurl
+ * whose built-in CA path does not exist on this system. NULL or "" restores
+ * the libcurl default. */
+int gds_cloud_set_ca_bundle(const char *path);
 
 /* ---- navigation --------------------------------------------------------- */
 /* Number of child nodes of a folder (-1 on error / not a folder). */

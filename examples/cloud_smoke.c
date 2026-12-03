@@ -6,6 +6,7 @@
  * URL may be http(s)://, s3://, gs://, az://. Anonymous access is used. */
 #include <corearray.h>
 #include <stdio.h>
+#include <string.h>
 
 static int dump(gds_file_t *f, const char *what)
 {
@@ -33,6 +34,23 @@ int main(int argc, char **argv)
     printf("bad-url open returned %s (err: %s)\n",
            bad ? "non-NULL?!" : "NULL", gds_last_error());
     if (bad) gds_close(bad);
+
+    /* Process-wide transfer settings are accepted. */
+    if (gds_cloud_set_timeouts(20, 60) != 0 || gds_cloud_set_max_retries(2) != 0 ||
+        gds_cloud_set_ca_bundle(NULL) != 0)
+    {
+        printf("cloud settings failed: %s\n", gds_last_error());
+        return 1;
+    }
+
+    /* An invalid option is rejected with a message, before any request. */
+    gds_cloud_options_t opt;
+    memset(&opt, 0, sizeof opt);
+    opt.s3_path_style = 99;
+    bad = gds_open_cloud("s3://bucket/key.gds", &opt);
+    printf("invalid s3_path_style returned %s (err: %s)\n",
+           bad ? "non-NULL?!" : "NULL", gds_last_error());
+    if (bad) { gds_close(bad); return 1; }
 
     if (argc > 1)
         return dump(gds_open(argv[1], GDS_READ), argv[1]);

@@ -18,15 +18,16 @@ The library links the system copies of these libraries:
 | lz4      | `liblz4-dev`    | `lz4-devel`      | `lz4`       | always            |
 | xz/lzma  | `liblzma-dev`   | `xz-devel`       | `xz`        | always            |
 | libcurl  | `libcurl4-openssl-dev` | `libcurl-devel` | `curl` | cloud access\*    |
-| libcrypto | `libssl-dev`   | `openssl-devel`  | `openssl`   | cloud access\*    |
+| libcrypto | `libssl-dev`   | `openssl-devel`  | not needed  | cloud access\*, Linux and other Unix |
 
 \* Cloud access (`COREARRAY_WITH_CLOUD`, on by default) can be turned off with
 `-DCOREARRAY_WITH_CLOUD=OFF`, dropping the libcurl/libcrypto requirement.
 
-Only **libcrypto** is linked, not libssl: it provides the SHA-256 / HMAC-SHA256
-used to sign authenticated S3 and Azure requests. TLS for `https://` is handled
-inside libcurl. (libcrypto ships in the same `-dev`/`openssl` package as
-libssl, so the install command is unchanged.)
+Authenticated S3 and Azure requests are signed with SHA-256 / HMAC-SHA256 from
+the platform's crypto library: CommonCrypto on macOS and BCrypt on Windows,
+both part of the system, and OpenSSL's **libcrypto** on Linux and other
+Unix-like systems. libssl is never linked: TLS for `https://` is handled
+inside libcurl. (libcrypto ships in the same `-dev` package as libssl.)
 
 Plus a C++11 compiler, CMake ≥ 3.16, and `pkg-config`.
 
@@ -97,7 +98,8 @@ See [`examples/capi_smoke.c`](examples/capi_smoke.c) for a full round-trip
 The C API covers:
 
 - **files** — `gds_open`/`gds_close`/`gds_sync`/`gds_root` (local or, read-only,
-  cloud URLs); `gds_open_cloud` with credentials.
+  cloud URLs); `gds_open_cloud` with credentials and endpoints;
+  `gds_cloud_set_timeouts`/`_max_retries`/`_ca_bundle`.
 - **navigation** — `gds_num_child`, `gds_child_by_index`/`_by_name`,
   `gds_node_exists`, `gds_node_by_path` ("a/b/c"), `gds_name`, `gds_full_name`,
   `gds_is_folder`; file info `gds_filename`, `gds_is_readonly`.
@@ -131,10 +133,35 @@ gds_file_t *f = gds_open("s3://gds-stat/download/hapmap/hapmap_r23a.gds", GDS_RE
 gds_close(f);
 ```
 
-For authenticated buckets, use `gds_open_cloud(url, &opts)` with a
-`gds_cloud_options_t` (S3 keys, GCS token, Azure account/key, or an HTTP auth
-header). `gds_has_cloud()` reports whether cloud support was compiled in.
-See [`examples/cloud_smoke.c`](examples/cloud_smoke.c).
+For authenticated buckets or other endpoints, use `gds_open_cloud(url, &opts)`
+with a zero-initialized `gds_cloud_options_t`, setting only what you need:
+
+- **HTTP(S)** — `http_auth_header`.
+- **S3** — `s3_access_key`/`s3_secret_key`/`s3_session_token`, `s3_region`;
+  `s3_endpoint` and `s3_path_style` for S3-compatible services (MinIO, Ceph
+  RGW, Cloudflare R2, …).
+- **GCS** — `gcs_access_token`.
+- **Azure** — `azure_account` with `azure_key`, `azure_sas` or
+  `azure_access_token` (Microsoft Entra ID); `azure_endpoint_suffix` for
+  sovereign clouds, `azure_endpoint` for the Azurite emulator or a
+  self-hosted endpoint.
+- **all** — `cache_size_mb`.
+
+```c
+gds_cloud_options_t opt;
+memset(&opt, 0, sizeof opt);
+opt.s3_endpoint   = "http://localhost:9000";   /* e.g. MinIO */
+opt.s3_access_key = "...";
+opt.s3_secret_key = "...";
+gds_file_t *f = gds_open_cloud("s3://bucket/data.gds", &opt);
+```
+
+Process-wide transfer settings: `gds_cloud_set_timeouts`,
+`gds_cloud_set_max_retries` (transient failures are retried with exponential
+back-off) and `gds_cloud_set_ca_bundle` (a PEM file of CA certificates, for a
+libcurl whose built-in CA path does not exist on the system).
+`gds_has_cloud()` reports whether cloud support was compiled in. See
+[`examples/cloud_smoke.c`](examples/cloud_smoke.c).
 
 ### C++ API (full engine)
 

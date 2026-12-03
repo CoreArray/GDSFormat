@@ -36,10 +36,41 @@ extern "C" {
 #define CLOUD_MAX_CACHE_SIZE    (64 * 1024 * 1024)
 /// Maximum URL length
 #define CLOUD_MAX_URL_LEN       4096
+/// Max endpoint length: scheme + host + path (path itself may be CLOUD_MAX_URL_LEN)
+#define CLOUD_MAX_ENDPOINT_LEN  (CLOUD_MAX_URL_LEN + 1024)
 /// Maximum credential string length
 #define CLOUD_MAX_CRED_LEN      1024
 /// Maximum error message length
 #define CLOUD_MAX_ERROR_LEN     4096
+// Host-specific strings: the defaults describe the R package; a host that
+// links the cloud core without R (e.g. a C library) defines its own at
+// compile time
+
+/// HTTP User-Agent sent with every cloud request (identifies this client
+/// rather than relying on the default libcurl user agent)
+#ifndef GDSCLOUD_USER_AGENT
+#define GDSCLOUD_USER_AGENT \
+	"gdscloud (R package; +https://bioconductor.org/packages/gdscloud)"
+#endif
+
+/// Where the user configures each provider, as named in the hints of
+/// error messages, e.g. "see gdsCloudConfigS3()"
+#ifndef GDSCLOUD_CONFIG_S3
+#define GDSCLOUD_CONFIG_S3        "gdsCloudConfigS3()"
+#endif
+#ifndef GDSCLOUD_CONFIG_GCS
+#define GDSCLOUD_CONFIG_GCS       "gdsCloudConfigGCS()"
+#endif
+#ifndef GDSCLOUD_CONFIG_AZURE
+#define GDSCLOUD_CONFIG_AZURE     "gdsCloudConfigAzure()"
+#endif
+
+/// Other places the host reads the Azure storage account name from, named
+/// when it is missing ("" if none)
+#ifndef GDSCLOUD_AZURE_ACCOUNT_FALLBACK
+#define GDSCLOUD_AZURE_ACCOUNT_FALLBACK \
+	" or the AZURE_STORAGE_ACCOUNT environment variable"
+#endif
 
 
 // =====================================================================
@@ -66,7 +97,7 @@ typedef struct BlockCache {
 
 
 // =====================================================================
-// Backend vtable (each cloud provider implements these)
+// Backend vtable (implemented by the generic curl backend, curl_backend.c)
 // =====================================================================
 
 typedef struct CloudBackend {
@@ -129,6 +160,64 @@ void cloud_format_error(char *out, size_t out_size,
 	const char *prefix, const char *endpoint,
 	CURLcode res, long http_code,
 	const unsigned char *body, long long body_len);
+
+
+// =====================================================================
+// Transfer setup shared by the backends: timeouts, user interrupts and
+// the CA bundle
+//
+// Without timeouts a stalled connection blocks forever. cloud_curl_setup()
+// installs a connect timeout, a low-speed timeout and a progress callback
+// that polls for a pending user interrupt through `cloud_interrupt_hook`
+// and aborts the transfer; cloud_transfer_interrupted() turns that abort
+// into an error message.
+// =====================================================================
+
+/// Set by the host (e.g. the R glue): returns 1 if a user interrupt is
+/// pending, without unwinding the C stack, so that the transfer is aborted
+/// and reported through the normal error path; NULL (the default) never
+/// interrupts
+extern int (*cloud_interrupt_hook)(void);
+
+typedef struct CloudTransfer {
+	int interrupted;             // set by the progress callback / back-off sleep
+} CloudTransfer;
+
+/// Set the timeouts used by cloud_curl_setup() (seconds; <= 0 keeps the
+/// current value). `low_speed_time`: abort when < 1 byte/s for this long.
+void cloud_set_timeouts(long connect_timeout, long low_speed_time);
+
+/// Set the maximum number of retries for transient failures (< 0 keeps
+/// the current value; 0 disables retrying)
+void cloud_set_max_retries(int max_retries);
+
+/// Set the CA certificate bundle (a PEM file) used by cloud_curl_setup() to
+/// verify TLS peers, e.g., for a libcurl bundled with a Python wheel whose
+/// built-in path does not exist on this system; NULL or "" (the default)
+/// keeps the libcurl default. Returns 0 on success, -1 if out of memory.
+int cloud_set_ca_bundle(const char *path);
+
+/// Total number of retried requests since the package was loaded
+long long cloud_total_retries(void);
+
+/// Retry decision after one curl_easy_perform(). Transient failures
+/// (connection reset, timeout, HTTP 408/429/5xx) are retried with
+/// exponential back-off (0.5 s doubling up to 8 s), at most the configured
+/// number of times. Returns 1 if the caller should perform the request
+/// again (the back-off sleep has already happened), 0 to stop. The sleep
+/// is interruptible; on interrupt `tr->interrupted` is set and 0 returned.
+int cloud_should_retry(CloudTransfer *tr, CURLcode res, CURL *curl,
+	int attempt);
+
+/// Apply timeouts and the interrupt-checking progress callback to `curl`
+/// (call after curl_easy_reset() and before curl_easy_perform())
+void cloud_curl_setup(CURL *curl, CloudTransfer *tr);
+
+/// After the transfer: if it was aborted by a user interrupt (during the
+/// transfer or a back-off sleep), write a message into `err` and return 1;
+/// otherwise 0
+int cloud_transfer_interrupted(const CloudTransfer *tr, CURLcode res,
+	const char *prefix, char *err, size_t err_size);
 
 
 // =====================================================================

@@ -3,10 +3,11 @@
 # vendor-cloud-from-gdscloud.sh -- pull the cloud-access core out of the
 # gdscloud R package into this library's cloud/ tree.
 #
-# What is copied: the block-caching cloud stream plus the four libcurl
-# backends (HTTP/S3/GCS/Azure) and the OpenSSL signing helpers. These make NO
-# real R calls -- they only carry a vestigial `#include <R.h>`, which this
-# script strips. The R/SEXP glue (gdscloud.cpp, *_init.c) is NOT copied; its
+# What is copied: the block-caching cloud stream, the generic libcurl backend,
+# the four providers (HTTP/S3/GCS/Azure) and the SHA-256 / HMAC-SHA256 helpers
+# (CommonCrypto on macOS, BCrypt on Windows, OpenSSL elsewhere). These make NO
+# R calls; any R include that reappears upstream is stripped as a safeguard.
+# The R/SEXP glue (gdscloud.cpp, R_gdscloud.c, *_init.c) is NOT copied; its
 # CoreArray-native replacement lives in cloud/cloud_open.cpp (hand-written).
 #
 # Usage:  scripts/vendor-cloud-from-gdscloud.sh [path-to-gdscloud]
@@ -26,6 +27,7 @@ echo "vendoring cloud core from: $GDSCLOUD"
 
 FILES=(
 	cloud_stream.h cloud_stream.c
+	curl_backend.h curl_backend.c
 	http_backend.c s3_backend.c gcs_backend.c azure_backend.c
 	openssl_compat.h
 )
@@ -35,11 +37,9 @@ for f in "${FILES[@]}"; do
 	cp "$GDSCLOUD/src/$f" "$REPO_ROOT/cloud/$f"
 done
 
-# Strip the vestigial R includes -- the cloud core makes no R calls.
-python3 "$REPO_ROOT/scripts/scrub-r-includes.py" \
-	"$REPO_ROOT/cloud/http_backend.c" \
-	"$REPO_ROOT/cloud/s3_backend.c" \
-	"$REPO_ROOT/cloud/gcs_backend.c" \
-	"$REPO_ROOT/cloud/azure_backend.c"
+# Strip any R include -- the cloud core makes no R calls.
+for f in "${FILES[@]}"; do
+	python3 "$REPO_ROOT/scripts/scrub-r-includes.py" "$REPO_ROOT/cloud/$f"
+done
 
 echo "done. vendored ${#FILES[@]} cloud files into cloud/."
