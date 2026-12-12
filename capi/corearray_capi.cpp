@@ -8,6 +8,7 @@
  * Part of libcorearray. LGPL-3.
  */
 #include "corearray.h"
+#include "capi_internal.h"
 
 #include <CoreArray/CoreArray.h>
 
@@ -20,15 +21,16 @@
 #include <exception>
 
 using namespace CoreArray;
+using namespace CoreArrayCAPI;
 
 #ifndef COREARRAY_CAPI_VERSION
 #define COREARRAY_CAPI_VERSION "0.0.0"
 #endif
 
 /* ---- error handling ----------------------------------------------------- */
-namespace {
+namespace CoreArrayCAPI {
 
-thread_local std::string g_last_error;
+static thread_local std::string g_last_error;
 
 void set_error(const char *msg) { g_last_error = msg ? msg : "unknown error"; }
 void clear_error() { g_last_error.clear(); }
@@ -43,9 +45,11 @@ void ensure_registered()
     (void)once;
 }
 
+} /* namespace CoreArrayCAPI */
+
+namespace {
+
 /* Handle <-> object casts. The handles are opaque in the header. */
-inline CdGDSFile  *as_file(gds_file_t *f) { return reinterpret_cast<CdGDSFile *>(f); }
-inline gds_file_t *as_handle(CdGDSFile *f) { return reinterpret_cast<gds_file_t *>(f); }
 inline CdGDSObj   *as_obj(gds_node_t *n) { return reinterpret_cast<CdGDSObj *>(n); }
 inline gds_node_t *as_handle(CdGDSObj *o) { return reinterpret_cast<gds_node_t *>(o); }
 
@@ -90,17 +94,6 @@ CdGDSObj *new_array_for(const char *storage)
 }
 
 } /* anonymous namespace */
-
-/* Macros to wrap a body in a uniform try/catch returning a pointer or int. */
-#define GDS_TRY_PTR(body) \
-    try { clear_error(); body } \
-    catch (std::exception &e) { set_error(e.what()); return NULL; } \
-    catch (...) { set_error("unknown C++ exception"); return NULL; }
-
-#define GDS_TRY_INT(body) \
-    try { clear_error(); body } \
-    catch (std::exception &e) { set_error(e.what()); return -1; } \
-    catch (...) { set_error("unknown C++ exception"); return -1; }
 
 extern "C" {
 
