@@ -82,6 +82,8 @@ jobs:
           cd build-consumer
           ./capi_smoke
           ./smoke_test
+          ./snp_example ../examples/data/hapmap_geno.gds
+          ./snp_example_cpp ../examples/data/hapmap_geno.gds
 
       - name: Use the installed library with pkg-config
         run: |
@@ -94,7 +96,11 @@ jobs:
           echo "$flags"
           mkdir build-pc
           cd build-pc
-          cc  ../examples/capi_smoke.c   $flags -o capi_smoke
-          c++ ../examples/smoke_test.cpp $flags -o smoke_test
+          cc  ../examples/capi_smoke.c    $flags -o capi_smoke
+          c++ ../examples/smoke_test.cpp  $flags -o smoke_test
+          cc  ../examples/snp_example.c   $flags -o snp_example
+          c++ ../examples/snp_example.cpp $flags -o snp_example_cpp
           ./capi_smoke
           ./smoke_test
+          ./snp_example ../examples/data/hapmap_geno.gds
+          ./snp_example_cpp ../examples/data/hapmap_geno.gds

@@ -27,6 +27,12 @@ CHANGES IN VERSION 1.2.0
   `gds_cloud_set_max_retries()` and `gds_cloud_set_ca_bundle()` tune cloud
   transfers
 
+* new read-only API for SNP GDS files, the format of the SNPRelate R package
+  (`corearray_snp.h`, prefix `gds_snp_`): selection of samples and SNPs,
+  genotypes and dosages in blocks, per-sample and per-SNP variables, allele
+  frequencies and missing rates; with a header-only C++ wrapper
+  (`corearray_snp.hpp`)
+
 * the license text is now in LICENSE (LGPL-3) and LICENSE.GPL-3
 
 * GenoGDS is removed

@@ -59,6 +59,7 @@ This installs:
 | `COREARRAY_USE_SYSTEM_LZ4`    | `ON`    | Link system lz4                      |
 | `COREARRAY_USE_SYSTEM_LZMA`   | `ON`    | Link system xz/lzma                  |
 | `COREARRAY_WITH_CLOUD`        | `ON`    | Cloud access (needs libcurl)         |
+| `COREARRAY_WITH_GENETICS`     | `ON`    | Readers of SNP GDS files (SNPRelate) |
 | `COREARRAY_BUILD_TESTS`       | `OFF`   | Build the tests and examples         |
 
 ### Tests
@@ -71,7 +72,9 @@ ctest --test-dir build --output-on-failure
 
 The tests run the programs in `examples/` and read the files in
 `examples/data/`. Tests labelled `network` read a public file on S3; skip them
-with `ctest -LE network`. CI runs the tests on Linux and macOS, for shared and
+with `ctest -LE network`. The readers of genetics files are compared with
+reference values of the R packages, in `tests/genetics/data/`; to make them
+again, run `Rscript tests/genetics/make_golden.R` (needs gdsfmt and SNPRelate). CI runs the tests on Linux and macOS, for shared and
 static builds, and builds the examples against the installed library with
 `find_package` and `pkg-config`.
 
@@ -180,6 +183,48 @@ back-off) and `gds_cloud_set_ca_bundle` (a PEM file of CA certificates, for a
 libcurl whose built-in CA path does not exist on the system).
 `gds_has_cloud()` reports whether cloud support was compiled in. See
 [`examples/cloud_smoke.c`](examples/cloud_smoke.c).
+
+### SNP GDS files (SNPRelate)
+
+`<corearray_snp.h>` reads SNP GDS files, the format of the
+[SNPRelate](https://bioconductor.org/packages/SNPRelate) R package: genotypes
+of biallelic SNPs (or dosages, `FileFormat=IMPUTED_DOSAGE`), sample and SNP
+IDs, positions, chromosomes and alleles. It is read-only, and works on local
+files and cloud URLs. Functions start with `gds_snp_`.
+
+```c
+#include <corearray_snp.h>
+
+gds_snp_t *g = gds_snp_open("hapmap_geno.gds");
+gds_snp_select_chrom(g, "1", 0, 50000000, GDS_SNP_SEL_SET);   /* chr1:0-50 Mb */
+int64_t ns = gds_snp_num_sample(g, 1), nv = gds_snp_num_snp(g, 1);
+
+int8_t *geno = malloc(64 * ns);                  /* 64 SNPs at a time */
+for (int64_t st = 0; st < nv; st += 64) {
+    int64_t cnt = nv - st < 64 ? nv - st : 64;
+    gds_snp_read_geno_by_snp(g, st, cnt, geno, 64 * ns, GDS_SNP_LAYOUT_SNP_MAJOR);
+    /* geno[snp * ns + sample]: 0, 1, 2 copies of allele A, -1 if missing */
+}
+gds_snp_close(g);
+```
+
+- **selection** — a handle has a selection of samples and SNPs that every read
+  applies: by index, mask, ID, or chromosome region (`gds_snp_select_*`),
+  combined with the current one (`GDS_SNP_SEL_SET`, `_INTERSECT`, `_UNION`).
+- **variables** — `gds_snp_read_sample_var`/`_snp_var` (numbers) and
+  `_sample_str`/`_snp_str` (strings) read `sample.id`, `snp.position`,
+  `snp.chromosome`, `sample.annot/...` and other per-sample or per-SNP nodes.
+- **genotypes** — `gds_snp_read_geno_by_snp`/`_by_sample` read a block of SNPs
+  (or samples) as `int8_t`, and `gds_snp_read_dosage_by_snp`/`_by_sample` as
+  `float` or `double`, in either layout (`[snp][sample]` or `[sample][snp]`).
+- **statistics** — `gds_snp_snp_stats` (allele frequency, MAF, missing rate per
+  SNP) and `gds_snp_sample_missing`, as `snpgdsSNPRateFreq()` and
+  `snpgdsSampMissRate()` in SNPRelate.
+
+`<corearray_snp.hpp>` is a header-only C++11 wrapper over this C API: the
+class `gds::SNPFile` returns `std::vector`s and throws `gds::Error`. See
+[`examples/snp_example.c`](examples/snp_example.c) and
+[`examples/snp_example.cpp`](examples/snp_example.cpp).
 
 ### C++ API (full engine)
 

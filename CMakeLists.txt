@@ -16,6 +16,7 @@ option(COREARRAY_USE_SYSTEM_LZ4  "Link the system lz4 instead of a vendored copy
 option(COREARRAY_USE_SYSTEM_LZMA "Link the system lzma (xz) instead of a vendored copy" ON)
 option(BUILD_SHARED_LIBS "Build a shared library (OFF builds a static library)" ON)
 option(COREARRAY_WITH_CLOUD "Build cloud (HTTP/S3/GCS/Azure) access; needs libcurl, and OpenSSL except on macOS and Windows" ON)
+option(COREARRAY_WITH_GENETICS "Build the readers of SNP GDS (SNPRelate) files" ON)
 option(COREARRAY_BUILD_TESTS "Build the tests and examples; run them with ctest" OFF)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
@@ -156,6 +157,30 @@ else()
 endif()
 
 # ---------------------------------------------------------------------------
+# Genetics: read-only C APIs for the GDS files of SNPRelate (corearray_snp.h).
+# Sources live in genetics/: common/ is shared, snp/ is the SNP GDS reader.
+# ---------------------------------------------------------------------------
+set(COREARRAY_GENETICS_HEADERS "")
+if(COREARRAY_WITH_GENETICS)
+    target_sources(CoreArray PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/genetics/common/selection.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/genetics/common/gds_util.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/genetics/snp/snp_file.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/genetics/snp/snp_capi.cpp)
+    target_include_directories(CoreArray
+        PUBLIC
+            $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/genetics/snp>
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/genetics/common)
+    list(APPEND COREARRAY_GENETICS_HEADERS
+        ${CMAKE_CURRENT_SOURCE_DIR}/genetics/snp/corearray_snp.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/genetics/snp/corearray_snp.hpp)
+    message(STATUS "CoreArray: genetics (SNP GDS) ENABLED")
+else()
+    message(STATUS "CoreArray: genetics (SNP GDS) disabled")
+endif()
+
+# ---------------------------------------------------------------------------
 # Install: library, headers, pkg-config, CMake package config
 # ---------------------------------------------------------------------------
 install(TARGETS CoreArray
@@ -168,8 +193,10 @@ install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/include/CoreArray
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
     FILES_MATCHING PATTERN "*.h")
 
-# The stable C API header.
+# The stable C API headers, and the header-only C++ wrappers of the genetics
+# APIs.
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/capi/corearray.h
+    ${COREARRAY_GENETICS_HEADERS}
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 
 # pkg-config (-> corearray.pc). A static library also needs its private
