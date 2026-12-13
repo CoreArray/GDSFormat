@@ -92,6 +92,20 @@ public:
     void ReadPhase(int64_t start, int64_t count, C_Int8 *out,
         bool variant_major);
 
+    /* The same for the selected samples [start, start+count) with all
+     * selected variants, laid out [sample][variant] (sample_major) or
+     * [variant][sample]. As seqApply(margin="by.sample") in SeqArray, it
+     * needs the data stored by sample: genotype/~data, phase/~data, or
+     * annotation/format/DS/~data for the dosages of a file without
+     * genotypes, as seqOptimize(target="by.sample") writes them; throws if
+     * the file does not have it. */
+    void ReadGenoBySample(int64_t start, int64_t count, void *out,
+        C_SVType sv, bool sample_major);
+    void ReadDosageBySample(int64_t start, int64_t count, void *out,
+        C_SVType sv, bool alt, bool sample_major);
+    void ReadPhaseBySample(int64_t start, int64_t count, C_Int8 *out,
+        bool sample_major);
+
     /* A variable derived from others, as seqGetData() in SeqArray gives it:
      * "$ref", "$alt", "$num_allele", "$chrom_pos" or "$chrom_pos_allele".
      * Returns false if `name` is not one of them; else the strings of the
@@ -156,13 +170,62 @@ private:
     void ReadRows(CdAbstractArray *a, C_Int64 row, C_Int64 nrow, size_t elem,
         void *out, C_SVType sv);
 
+    /* Load the index of the genotypes, genotype/@data. */
+    void LoadGenoIndex();
+
     /* Decode the genotypes of the selected variants [start, start+count) and
-     * call emit(alleles, dst, variant) for each, where alleles[sample]
-     * [ploidy] are its allele indices (-1 if missing), `variant` is its index
-     * in the file, and `dst` is where its `elem` values per sample go. */
+     * call emit(alleles, dst, n, variant) for each, where alleles[n][ploidy]
+     * are the allele indices of its n selected samples (-1 if missing),
+     * `variant` is its index in the file, and `dst` is where its `elem`
+     * values per sample go. */
     template<typename TOUT, typename EMIT>
     void ScanGeno(int64_t start, int64_t count, TOUT *out, size_t elem,
         bool variant_major, EMIT emit);
+
+    /* The data stored by sample, [sample][row]..., at `path`; throws if
+     * there is none, or if it does not fit `nrow` rows of `elem` values. */
+    CdAbstractArray *BySampleNode(const char *path, C_Int64 nrow, size_t elem);
+
+    /* The rows of the selected variants in data stored by sample,
+     * [sample][row][Elem]: those in [R0, R0+Span) are selected by Cell
+     * ([row][Elem]), NSel in all, and the i-th selected variant has K[i] of
+     * them. Depends on the variant selection. */
+    struct RowSel
+    {
+        bool Valid;
+        unsigned VarVer;
+        C_Int64 R0, Span, NSel;
+        std::vector<C_BOOL> Cell;
+        std::vector<C_Int32> K;
+        RowSel(): Valid(false) {}
+    };
+    RowSel fGenoRows, fDSRows, fPhaseRows;
+    /* Load `r` from the index `idx` (of the genotypes if `geno`, whose
+     * values give 2-bit layers), for rows of `elem` values. */
+    void LoadRowSel(RowSel &r, RunIndex &idx, size_t elem, bool geno);
+    RunIndex fPhaseIdx;   // one row per variant
+
+    /* Read the selected rows (by `r`) of sample `s` (its index in the file)
+     * in `t`, data stored by sample with rows of `elem` values, as `sv` into
+     * buf[r.NSel][elem]. */
+    void ReadSampleRows(CdAbstractArray *t, const RowSel &r, size_t elem,
+        C_Int64 s, void *buf, C_SVType sv);
+    /* Fill `out` for the selected samples [start, start+count), calling
+     * row(s, dst) for each, which writes the values of sample `s` (its
+     * index in the file) to dst[variant][elem]. */
+    template<typename TOUT, typename ROW>
+    void BySample(int64_t start, int64_t count, TOUT *out, size_t elem,
+        bool sample_major, ROW row);
+    /* Decode the genotypes in `t` (genotype/~data) of the selected samples
+     * [start, start+count), calling emit(alleles, dst, n, -1) for n
+     * variants of a sample at a time. */
+    template<typename TOUT, typename EMIT>
+    void GenoBySample(CdAbstractArray *t, int64_t start, int64_t count,
+        TOUT *out, size_t elem, bool sample_major, EMIT emit);
+    /* The dosages from annotation/format/DS/~data. */
+    template<typename TOUT>
+    void DosageDSBySample(int64_t start, int64_t count, TOUT *out, bool alt,
+        bool sample_major);
 
     /* Call f(b, n, row, nrow) for each run of the selected variants
      * [start, start+count) that are consecutive in the file: the selected

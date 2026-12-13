@@ -276,6 +276,43 @@ public:
         return v;
     }
 
+    /* ---- the same by sample: the selected samples [start, start+count)
+     * and all selected variants, [sample][variant]... by default; they
+     * need the data stored by sample, genotype/~data ..., as written by
+     * seqOptimize(target="by.sample") in SeqArray ---- */
+    template<typename T = int8_t>
+    std::vector<T> geno_by_sample(int64_t start = 0, int64_t count = -1,
+        Layout layout = Layout::SampleMajor) const
+    {
+        if (count < 0) count = num_sample() - start;
+        std::vector<T> v(detail::matrix_size(count, num_variant(), ploidy()));
+        detail::check(gds_seq_read_geno_by_sample(g_, start, count,
+            v.data(), (int64_t)v.size(), detail::SVType<T>::value,
+            (gds_seq_layout_t)layout));
+        return v;
+    }
+    template<typename T = double>
+    std::vector<T> dosage_by_sample(int64_t start = 0, int64_t count = -1,
+        Dosage allele = Dosage::Ref, Layout layout = Layout::SampleMajor) const
+    {
+        if (count < 0) count = num_sample() - start;
+        std::vector<T> v(detail::matrix_size(count, num_variant()));
+        detail::check(gds_seq_read_dosage_by_sample(g_, start, count,
+            v.data(), (int64_t)v.size(), detail::SVType<T>::value,
+            (gds_seq_dosage_t)allele, (gds_seq_layout_t)layout));
+        return v;
+    }
+    std::vector<int8_t> phase_by_sample(int64_t start = 0, int64_t count = -1,
+        Layout layout = Layout::SampleMajor) const
+    {
+        if (count < 0) count = num_sample() - start;
+        std::vector<int8_t> v(detail::matrix_size(count, num_variant(),
+            ploidy() - 1));
+        detail::check(gds_seq_read_phase_by_sample(g_, start, count,
+            v.data(), (int64_t)v.size(), (gds_seq_layout_t)layout));
+        return v;
+    }
+
     /* ---- INFO and FORMAT fields, e.g. "AC" or "annotation/info/AC" ---- */
     template<typename T>
     FieldValues<T> info(const std::string &name, int64_t start = 0,

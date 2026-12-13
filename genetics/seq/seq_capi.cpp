@@ -32,14 +32,37 @@ bool variant_major(int layout)
     throw ErrCoreArray("invalid layout (%d)", layout);
 }
 
-/* Throws unless [start, start+count) is within the selected variants and
- * `n` can hold count x (the selected samples) x `elem` values. */
+/* Throws unless [start, start+count) is within the selected variants (or
+ * samples if `by_sample`) and `n` can hold count x (the selected samples, or
+ * variants) x `elem` values. */
 void check_block(SeqFile &f, int64_t start, int64_t count, size_t elem,
-    const void *out, int64_t n)
+    const void *out, int64_t n, bool by_sample = false)
 {
-    f.VariantSel().CheckRange(start, count, "variants");
-    CheckBuffer(out, n,
-        count * (int64_t)f.SampleSel().Count() * (int64_t)elem);
+    (by_sample ? f.SampleSel() : f.VariantSel()).CheckRange(start, count,
+        by_sample ? "samples" : "variants");
+    const int64_t other = by_sample ? (int64_t)f.VariantSel().Count() :
+        (int64_t)f.SampleSel().Count();
+    CheckBuffer(out, n, count * other * (int64_t)elem);
+}
+
+void check_geno_type(gds_svtype_t sv)
+{
+    if (sv != GDS_SV_INT8 && sv != GDS_SV_INT16 && sv != GDS_SV_INT32)
+    {
+        throw ErrCoreArray("invalid output type (%d): genotypes are "
+            "GDS_SV_INT8, GDS_SV_INT16 or GDS_SV_INT32", (int)sv);
+    }
+}
+
+void check_dosage_type(gds_svtype_t sv, gds_seq_dosage_t allele)
+{
+    if (sv != GDS_SV_INT8 && sv != GDS_SV_FLOAT32 && sv != GDS_SV_FLOAT64)
+    {
+        throw ErrCoreArray("invalid output type (%d): dosages are "
+            "GDS_SV_INT8, GDS_SV_FLOAT32 or GDS_SV_FLOAT64", (int)sv);
+    }
+    if (allele != GDS_SEQ_DOSAGE_REF && allele != GDS_SEQ_DOSAGE_ALT)
+        throw ErrCoreArray("invalid dosage allele (%d)", (int)allele);
 }
 
 /* -1 if `name` is not a derived variable, 1 if it holds numbers ("$num_allele"),
@@ -388,12 +411,7 @@ int gds_seq_read_geno_by_variant(gds_seq_t *g, int64_t start, int64_t count,
     GDS_TRY_INT({
         SeqFile &f = seq_of(g);
         const bool vm = variant_major(layout);
-        if (out_svtype != GDS_SV_INT8 && out_svtype != GDS_SV_INT16 &&
-            out_svtype != GDS_SV_INT32)
-        {
-            throw ErrCoreArray("invalid output type (%d): genotypes are "
-                "GDS_SV_INT8, GDS_SV_INT16 or GDS_SV_INT32", (int)out_svtype);
-        }
+        check_geno_type(out_svtype);
         f.GenoNode();
         check_block(f, start, count, (size_t)f.Ploidy(), out, n);
         f.ReadGeno(start, count, out, (C_SVType)out_svtype, vm);
@@ -410,15 +428,7 @@ int gds_seq_read_dosage_by_variant(gds_seq_t *g, int64_t start,
     GDS_TRY_INT({
         SeqFile &f = seq_of(g);
         const bool vm = variant_major(layout);
-        if (out_svtype != GDS_SV_INT8 && out_svtype != GDS_SV_FLOAT32 &&
-            out_svtype != GDS_SV_FLOAT64)
-        {
-            throw ErrCoreArray("invalid output type (%d): dosages are "
-                "GDS_SV_INT8, GDS_SV_FLOAT32 or GDS_SV_FLOAT64",
-                (int)out_svtype);
-        }
-        if (allele != GDS_SEQ_DOSAGE_REF && allele != GDS_SEQ_DOSAGE_ALT)
-            throw ErrCoreArray("invalid dosage allele (%d)", (int)allele);
+        check_dosage_type(out_svtype, allele);
         check_block(f, start, count, 1, out, n);
         f.ReadDosage(start, count, out, (C_SVType)out_svtype,
             allele == GDS_SEQ_DOSAGE_ALT, vm);
@@ -437,6 +447,54 @@ int gds_seq_read_phase_by_variant(gds_seq_t *g, int64_t start, int64_t count,
         f.PhaseNode(elem);
         check_block(f, start, count, elem, out, n);
         f.ReadPhase(start, count, out, vm);
+        return 0;
+    })
+}
+
+/* ---- genotypes by sample ------------------------------------------------ */
+int gds_seq_read_geno_by_sample(gds_seq_t *g, int64_t start, int64_t count,
+                                void *out, int64_t n, gds_svtype_t out_svtype,
+                                gds_seq_layout_t layout)
+{
+    GDS_TRY_INT({
+        SeqFile &f = seq_of(g);
+        const bool sm = !variant_major(layout);
+        check_geno_type(out_svtype);
+        f.GenoNode();
+        check_block(f, start, count, (size_t)f.Ploidy(), out, n, true);
+        f.ReadGenoBySample(start, count, out, (C_SVType)out_svtype, sm);
+        return 0;
+    })
+}
+
+int gds_seq_read_dosage_by_sample(gds_seq_t *g, int64_t start, int64_t count,
+                                  void *out, int64_t n,
+                                  gds_svtype_t out_svtype,
+                                  gds_seq_dosage_t allele,
+                                  gds_seq_layout_t layout)
+{
+    GDS_TRY_INT({
+        SeqFile &f = seq_of(g);
+        const bool sm = !variant_major(layout);
+        check_dosage_type(out_svtype, allele);
+        check_block(f, start, count, 1, out, n, true);
+        f.ReadDosageBySample(start, count, out, (C_SVType)out_svtype,
+            allele == GDS_SEQ_DOSAGE_ALT, sm);
+        return 0;
+    })
+}
+
+int gds_seq_read_phase_by_sample(gds_seq_t *g, int64_t start, int64_t count,
+                                 int8_t *out, int64_t n,
+                                 gds_seq_layout_t layout)
+{
+    GDS_TRY_INT({
+        SeqFile &f = seq_of(g);
+        const bool sm = !variant_major(layout);
+        size_t elem;
+        f.PhaseNode(elem);
+        check_block(f, start, count, elem, out, n, true);
+        f.ReadPhaseBySample(start, count, out, sm);
         return 0;
     })
 }

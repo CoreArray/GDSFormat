@@ -270,6 +270,11 @@ gds_seq_close(g);
   the others (`int8_t`, `float` or `double`; from the FORMAT field DS in a
   file without genotypes), and `gds_seq_read_phase_by_variant` the phases, in
   either layout (`[variant][sample]` or `[sample][variant]`).
+- **by sample** — `gds_seq_read_geno_by_sample`, `_dosage_by_sample` and
+  `_phase_by_sample` read a block of samples with all selected variants. As
+  `seqApply(margin="by.sample")` in SeqArray, they need the data stored by
+  sample (`genotype/~data`, ...), which `seqOptimize(target="by.sample")`
+  writes.
 - **INFO and FORMAT** — `gds_seq_info_count`/`_format_count` give the number
   of values of each variant, and `gds_seq_read_info`/`_format` (and `_str`)
   read them, e.g. `"AC"` or `"DP"`.

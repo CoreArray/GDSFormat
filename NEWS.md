@@ -36,9 +36,10 @@ CHANGES IN VERSION 1.2.0
 * new read-only API for SeqArray files (`corearray_seq.h`, prefix
   `gds_seq_`): selection of samples and variants (with a stack), genotypes of
   any ploidy and multi-allelic variants, dosages (also from the FORMAT field
-  DS), phases, INFO and FORMAT fields, derived variables (`$ref`, `$alt`,
-  ...), reference allele frequencies and missing rates; with a header-only
-  C++ wrapper (`corearray_seq.hpp`)
+  DS) and phases, read by variant or by sample (from `genotype/~data`),
+  INFO and FORMAT fields, derived variables (`$ref`, `$alt`, ...), reference
+  allele frequencies and missing rates; with a header-only C++ wrapper
+  (`corearray_seq.hpp`)
 
 * the license text is now in LICENSE (LGPL-3) and LICENSE.GPL-3
 

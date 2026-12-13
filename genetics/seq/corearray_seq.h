@@ -199,6 +199,29 @@ int gds_seq_read_phase_by_variant(gds_seq_t *g, int64_t start, int64_t count,
                                   int8_t *out, int64_t n,
                                   gds_seq_layout_t layout);
 
+/* ---- genotypes by sample ------------------------------------------------ */
+/* The same as the _by_variant functions, for the selected samples
+ * [start, start+count) with all selected variants: count x (selected
+ * variants) x ploidy values (x 1 for dosages, x (ploidy - 1) for phases),
+ * laid out [sample][variant]... with GDS_SEQ_LAYOUT_SAMPLE_MAJOR, or
+ * [variant][sample]....
+ * As seqApply(margin="by.sample") in SeqArray, they need the data stored by
+ * sample, which seqOptimize(..., target="by.sample") writes: genotype/~data
+ * for genotypes and dosages, phase/~data for phases, and
+ * annotation/format/DS/~data for the dosages of a file without genotypes.
+ * They fail if the file does not have it. Returns 0 / -1. */
+int gds_seq_read_geno_by_sample(gds_seq_t *g, int64_t start, int64_t count,
+                                void *out, int64_t n, gds_svtype_t out_svtype,
+                                gds_seq_layout_t layout);
+int gds_seq_read_dosage_by_sample(gds_seq_t *g, int64_t start, int64_t count,
+                                  void *out, int64_t n,
+                                  gds_svtype_t out_svtype,
+                                  gds_seq_dosage_t allele,
+                                  gds_seq_layout_t layout);
+int gds_seq_read_phase_by_sample(gds_seq_t *g, int64_t start, int64_t count,
+                                 int8_t *out, int64_t n,
+                                 gds_seq_layout_t layout);
+
 /* ---- INFO and FORMAT fields -------------------------------------------- */
 /* `name` is the ID of a field, e.g. "DP" for annotation/info/DP (or
  * annotation/format/DP); a path that starts with "annotation/" is used as

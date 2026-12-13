@@ -49,39 +49,47 @@ void DecodeAlleles(const C_UInt8 *raw, int k, size_t cells, C_Int32 *out)
         if (out[c] == missing) out[c] = -1;
 }
 
-/* Writes the allele indices of a variant as T; throws if one does not fit. */
+/* An emitter writes the genotypes a[n][ploidy] of n samples of a variant
+ * (or of n variants of a sample) to dst[n][elem]; `var` is the index of the
+ * variant in the file, or -1 if there are several. */
+
+/* Writes the allele indices as T; throws if one does not fit. */
 template<typename T>
 struct GenoEmit
 {
-    size_t Cells;
+    size_t Ploidy;
     C_Int32 Max;
     const char *Type;
-    void operator()(const C_Int32 *a, T *dst, C_Int32 var) const
+    void operator()(const C_Int32 *a, T *dst, size_t n, C_Int32 var) const
     {
-        for (size_t c = 0; c < Cells; c++)
+        const size_t cells = n * Ploidy;
+        for (size_t c = 0; c < cells; c++)
         {
             if (a[c] > Max)
             {
-                throw ErrCoreArray("the variant at index %d has the allele "
-                    "index %d, which does not fit in %s: read the genotypes "
-                    "as a wider type", (int)var, (int)a[c], Type);
+                if (var >= 0)
+                    throw ErrCoreArray("the variant at index %d has the "
+                        "allele index %d, which does not fit in %s: read the "
+                        "genotypes as a wider type", (int)var, (int)a[c], Type);
+                throw ErrCoreArray("the allele index %d does not fit in %s: "
+                    "read the genotypes as a wider type", (int)a[c], Type);
             }
             dst[c] = (T)a[c];
         }
     }
 };
 
-/* Writes the dosages of a variant: the number of reference alleles (or of
- * the other alleles if Alt) per sample, `Missing` if an allele is missing. */
+/* Writes the dosages: the number of reference alleles (or of the other
+ * alleles if Alt), `Missing` if an allele is missing. */
 template<typename T>
 struct DosageEmit
 {
-    size_t NSamp, Ploidy;
+    size_t Ploidy;
     bool Alt;
     T Missing;
-    void operator()(const C_Int32 *a, T *dst, C_Int32) const
+    void operator()(const C_Int32 *a, T *dst, size_t n, C_Int32) const
     {
-        for (size_t s = 0; s < NSamp; s++, a += Ploidy)
+        for (size_t s = 0; s < n; s++, a += Ploidy)
         {
             int cnt = 0;
             bool miss = false;
@@ -512,6 +520,16 @@ void SeqFile::ReadRows(CdAbstractArray *a, C_Int64 row, C_Int64 nrow,
     }
 }
 
+void SeqFile::LoadGenoIndex()
+{
+    if (fGenoIdx.Loaded()) return;
+    CdAbstractArray *geno = GenoNode();
+    CdAbstractArray *idx = FindArray(Root(), "genotype/@data");
+    if (!idx) throw ErrCoreArray("%sno 'genotype/@data' variable.", ERR_SEQ);
+    fGenoIdx.Load(idx, "genotype/@data", "genotype/data",
+        (int64_t)fVarSel.Total(), geno->GetDLen(0), true);
+}
+
 template<typename TOUT, typename EMIT>
 void SeqFile::ScanGeno(int64_t start, int64_t count, TOUT *out, size_t elem,
     bool variant_major, EMIT emit)
@@ -519,13 +537,7 @@ void SeqFile::ScanGeno(int64_t start, int64_t count, TOUT *out, size_t elem,
     CdAbstractArray *geno = GenoNode();
     const size_t ns = fSampSel.Count(), P = (size_t)fPloidy;
     if (count <= 0 || ns == 0) return;
-    if (!fGenoIdx.Loaded())
-    {
-        CdAbstractArray *idx = FindArray(Root(), "genotype/@data");
-        if (!idx) throw ErrCoreArray("%sno 'genotype/@data' variable.", ERR_SEQ);
-        fGenoIdx.Load(idx, "genotype/@data", "genotype/data",
-            (int64_t)fVarSel.Total(), geno->GetDLen(0), true);
-    }
+    LoadGenoIndex();
 
     const size_t cells = ns * P;   // the alleles of a variant
     const C_Int64 budget = std::max<C_Int64>(1, (C_Int64)(CHUNK_BYTES / cells));
@@ -572,7 +584,7 @@ void SeqFile::ScanGeno(int64_t start, int64_t count, TOUT *out, size_t elem,
         {
             DecodeAlleles(raw.data() + (size_t)row[i] * cells, nlayer[i],
                 cells, &alleles[0]);
-            emit(&alleles[0], dst + (size_t)i * ns * elem,
+            emit(&alleles[0], dst + (size_t)i * ns * elem, ns,
                 v0 + (C_Int32)i);
         }
         if (!variant_major)
@@ -587,20 +599,20 @@ void SeqFile::ScanGeno(int64_t start, int64_t count, TOUT *out, size_t elem,
 void SeqFile::ReadGeno(int64_t start, int64_t count, void *out, C_SVType sv,
     bool variant_major)
 {
-    const size_t P = (size_t)fPloidy, cells = fSampSel.Count() * P;
+    const size_t P = (size_t)fPloidy;
     switch (sv)
     {
     case svInt8:
         ScanGeno(start, count, (C_Int8 *)out, P, variant_major,
-            GenoEmit<C_Int8>{ cells, 127, "GDS_SV_INT8" });
+            GenoEmit<C_Int8>{ P, 127, "GDS_SV_INT8" });
         break;
     case svInt16:
         ScanGeno(start, count, (C_Int16 *)out, P, variant_major,
-            GenoEmit<C_Int16>{ cells, 32767, "GDS_SV_INT16" });
+            GenoEmit<C_Int16>{ P, 32767, "GDS_SV_INT16" });
         break;
     case svInt32:
         ScanGeno(start, count, (C_Int32 *)out, P, variant_major,
-            GenoEmit<C_Int32>{ cells, std::numeric_limits<C_Int32>::max(),
+            GenoEmit<C_Int32>{ P, std::numeric_limits<C_Int32>::max(),
             "GDS_SV_INT32" });
         break;
     default:
@@ -612,7 +624,7 @@ void SeqFile::ReadGeno(int64_t start, int64_t count, void *out, C_SVType sv,
 void SeqFile::ReadDosage(int64_t start, int64_t count, void *out, C_SVType sv,
     bool alt, bool variant_major)
 {
-    const size_t ns = fSampSel.Count(), P = (size_t)fPloidy;
+    const size_t P = (size_t)fPloidy;
     if (!FindArray(Root(), "genotype/data"))
     {
         // no genotypes: the dosages in annotation/format/DS
@@ -632,16 +644,16 @@ void SeqFile::ReadDosage(int64_t start, int64_t count, void *out, C_SVType sv,
     {
     case svInt8:
         ScanGeno(start, count, (C_Int8 *)out, 1, variant_major,
-            DosageEmit<C_Int8>{ ns, P, alt, -1 });
+            DosageEmit<C_Int8>{ P, alt, -1 });
         break;
     case svFloat32:
         ScanGeno(start, count, (C_Float32 *)out, 1, variant_major,
-            DosageEmit<C_Float32>{ ns, P, alt,
+            DosageEmit<C_Float32>{ P, alt,
             std::numeric_limits<C_Float32>::quiet_NaN() });
         break;
     case svFloat64:
         ScanGeno(start, count, (C_Float64 *)out, 1, variant_major,
-            DosageEmit<C_Float64>{ ns, P, alt,
+            DosageEmit<C_Float64>{ P, alt,
             std::numeric_limits<C_Float64>::quiet_NaN() });
         break;
     default:
@@ -1034,7 +1046,7 @@ void SeqFile::VariantStats(double *ref_freq, double *maf, double *missing)
         int64_t i = 0;
         C_Int8 none;
         ScanGeno(0, nv, &none, 0, true,
-            [&](const C_Int32 *a, C_Int8 *, C_Int32) {
+            [&](const C_Int32 *a, C_Int8 *, size_t, C_Int32) {
                 size_t n0 = 0, nmiss = 0;
                 for (size_t c = 0; c < cells; c++)
                 {
@@ -1073,7 +1085,7 @@ void SeqFile::SampleMissing(double *missing)
             const size_t P = (size_t)fPloidy;
             C_Int8 none;
             ScanGeno(0, nv, &none, 0, true,
-                [&](const C_Int32 *a, C_Int8 *, C_Int32) {
+                [&](const C_Int32 *a, C_Int8 *, size_t, C_Int32) {
                     for (size_t s = 0; s < ns; s++, a += P)
                         for (size_t j = 0; j < P; j++)
                             if (a[j] < 0) cnt[s]++;
@@ -1095,6 +1107,266 @@ void SeqFile::SampleMissing(double *missing)
     for (size_t s = 0; s < ns; s++)
         missing[s] = (nv > 0) ? (double)cnt[s] / denom :
             std::numeric_limits<double>::quiet_NaN();
+}
+
+
+// ---------------------------------------------------------------------------
+// Reading by sample, from the data stored by sample (~data)
+
+CdAbstractArray *SeqFile::BySampleNode(const char *path, C_Int64 nrow,
+    size_t elem)
+{
+    CdAbstractArray *t = ArrayOrNull(Root(), path);
+    if (!t)
+    {
+        throw ErrCoreArray("reading by sample needs '%s', the data stored "
+            "by sample, which the file does not have: it is written by "
+            "seqOptimize(..., target=\"by.sample\") in SeqArray", path);
+    }
+    const int nd = t->DimCnt();
+    if (!((nd == 2 && elem == 1) ||
+          (nd == 3 && (size_t)t->GetDLen(2) == elem)) ||
+        t->GetDLen(0) != (C_Int32)fSampSel.Total() || t->GetDLen(1) != nrow)
+    {
+        throw ErrCoreArray("%sinvalid dimension of '%s'.", ERR_SEQ, path);
+    }
+    return t;
+}
+
+void SeqFile::LoadRowSel(RowSel &r, RunIndex &idx, size_t elem, bool geno)
+{
+    if (r.Valid && r.VarVer == fVarSel.Version()) return;
+    const size_t nv = fVarSel.Count();
+    r.Valid = false;
+    r.K.resize(nv);
+    r.R0 = r.Span = r.NSel = 0;
+    C_Int64 off, val;
+    if (nv > 0)
+    {
+        idx.Get((size_t)fVarSel.Index(nv - 1), off, val);
+        const C_Int64 end = off + (geno ? (val & 0x0F) : val);
+        idx.Get((size_t)fVarSel.Index(0), off, val);
+        r.R0 = off;
+        r.Span = end - off;
+    }
+    r.Cell.assign((size_t)r.Span * elem, 0);
+    for (size_t i = 0; i < nv; i++)
+    {
+        idx.Get((size_t)fVarSel.Index(i), off, val);
+        const C_Int64 k = geno ? (val & 0x0F) : val;
+        r.K[i] = (C_Int32)k;
+        r.NSel += k;
+        std::memset(&r.Cell[(size_t)(off - r.R0) * elem], 1, (size_t)k * elem);
+    }
+    r.VarVer = fVarSel.Version();
+    r.Valid = true;
+}
+
+void SeqFile::ReadSampleRows(CdAbstractArray *t, const RowSel &r, size_t elem,
+    C_Int64 s, void *buf, C_SVType sv)
+{
+    if (r.NSel <= 0) return;
+    const bool all = (r.NSel == r.Span);   // no row to skip
+    if (t->DimCnt() == 3)
+    {
+        // [sample][row][elem]: the rows of a sample are contiguous
+        CdIterator it = t->IterBegin();
+        it += (SIZE64)((s * t->GetDLen(1) + r.R0) * (C_Int64)elem);
+        if (all)
+            it.ReadData(buf, (ssize_t)(r.Span * (C_Int64)elem), sv);
+        else
+            it.ReadDataEx(buf, (ssize_t)(r.Span * (C_Int64)elem), sv,
+                r.Cell.data());
+    } else {
+        C_Int32 st[2] = { (C_Int32)s, (C_Int32)r.R0 };
+        C_Int32 cnt[2] = { 1, (C_Int32)r.Span };
+        if (all)
+            t->ReadData(st, cnt, buf, sv);
+        else {
+            const C_BOOL one = 1;
+            const C_BOOL *sel[2] = { &one, r.Cell.data() };
+            t->ReadDataEx(st, cnt, sel, buf, sv);
+        }
+    }
+}
+
+template<typename TOUT, typename ROW>
+void SeqFile::BySample(int64_t start, int64_t count, TOUT *out, size_t elem,
+    bool sample_major, ROW row)
+{
+    const size_t nv = fVarSel.Count(), len = nv * elem;  // per sample
+    if (count <= 0 || len == 0) return;
+    std::vector<TOUT> tmp;   // [sample][variant][elem] of a chunk
+    const int64_t budget = sample_major ? count :
+        std::max<int64_t>(1, (int64_t)(CHUNK_BYTES / (len * sizeof(TOUT))));
+    for (int64_t b = 0; b < count; )
+    {
+        const int64_t b1 = std::min(count, b + budget);
+        TOUT *base = out + (size_t)b * len;
+        if (!sample_major)
+        {
+            tmp.resize((size_t)(b1 - b) * len);
+            base = tmp.data();
+        }
+        for (int64_t i = b; i < b1; i++)
+        {
+            row((C_Int64)fSampSel.Index((size_t)(start + i)),
+                base + (size_t)(i - b) * len);
+        }
+        if (!sample_major)
+        {
+            TransposeTo(tmp.data(), (size_t)(b1 - b), nv, elem,
+                out + (size_t)b * elem, (size_t)count);
+        }
+        b = b1;
+    }
+}
+
+template<typename TOUT, typename EMIT>
+void SeqFile::GenoBySample(CdAbstractArray *t, int64_t start, int64_t count,
+    TOUT *out, size_t elem, bool sample_major, EMIT emit)
+{
+    const size_t nv = fVarSel.Count(), P = (size_t)fPloidy;
+    LoadRowSel(fGenoRows, fGenoIdx, P, true);
+    const RowSel &r = fGenoRows;
+    const size_t VB = 4096;   // the variants decoded at a time
+    std::vector<C_UInt8> raw((size_t)r.NSel * P);   // the layers of a sample
+    std::vector<C_Int32> alleles(std::min(nv, VB) * P);
+    BySample(start, count, out, elem, sample_major,
+        [&](C_Int64 s, TOUT *dst) {
+            ReadSampleRows(t, r, P, s, raw.data(), svUInt8);
+            const C_UInt8 *p = raw.data();
+            for (size_t v0 = 0; v0 < nv; v0 += VB)
+            {
+                const size_t v1 = std::min(nv, v0 + VB);
+                for (size_t v = v0; v < v1; v++)
+                {
+                    DecodeAlleles(p, r.K[v], P, &alleles[(v - v0) * P]);
+                    p += (size_t)r.K[v] * P;
+                }
+                emit(alleles.data(), dst + v0 * elem, v1 - v0, -1);
+            }
+        });
+}
+
+void SeqFile::ReadGenoBySample(int64_t start, int64_t count, void *out,
+    C_SVType sv, bool sample_major)
+{
+    CdAbstractArray *g = GenoNode();
+    LoadGenoIndex();
+    const size_t P = (size_t)fPloidy;
+    CdAbstractArray *t = BySampleNode("genotype/~data", g->GetDLen(0), P);
+    switch (sv)
+    {
+    case svInt8:
+        GenoBySample(t, start, count, (C_Int8 *)out, P, sample_major,
+            GenoEmit<C_Int8>{ P, 127, "GDS_SV_INT8" });
+        break;
+    case svInt16:
+        GenoBySample(t, start, count, (C_Int16 *)out, P, sample_major,
+            GenoEmit<C_Int16>{ P, 32767, "GDS_SV_INT16" });
+        break;
+    case svInt32:
+        GenoBySample(t, start, count, (C_Int32 *)out, P, sample_major,
+            GenoEmit<C_Int32>{ P, std::numeric_limits<C_Int32>::max(),
+            "GDS_SV_INT32" });
+        break;
+    default:
+        throw ErrCoreArray("invalid output type (%d): genotypes are "
+            "GDS_SV_INT8, GDS_SV_INT16 or GDS_SV_INT32", (int)sv);
+    }
+}
+
+template<typename TOUT>
+void SeqFile::DosageDSBySample(int64_t start, int64_t count, TOUT *out,
+    bool alt, bool sample_major)
+{
+    if (!FindArray(Root(), "annotation/format/DS/data"))
+    {
+        throw ErrCoreArray("the file has no genotypes ('genotype/data') and "
+            "no dosages ('annotation/format/DS')");
+    }
+    Field fd = FormatField("DS");
+    CdAbstractArray *t = BySampleNode("annotation/format/DS/~data",
+        fd.Data->GetDLen(0), 1);
+    LoadRowSel(fDSRows, *fd.Index, 1, false);
+    const RowSel &r = fDSRows;
+    const size_t nv = fVarSel.Count();
+    const TOUT NaN = std::numeric_limits<TOUT>::quiet_NaN();
+    std::vector<double> ds((size_t)r.NSel);   // the DS values of a sample
+    BySample(start, count, out, 1, sample_major,
+        [&](C_Int64 s, TOUT *dst) {
+            ReadSampleRows(t, r, 1, s, ds.data(), svFloat64);
+            const double *p = ds.data();
+            for (size_t i = 0; i < nv; i++)
+            {
+                // the dosage of the other alleles: the sum of the DS values
+                const C_Int32 m = r.K[i];
+                double sum = (m > 0) ? 0 : NAN;
+                for (C_Int32 j = 0; j < m; j++) sum += p[j];
+                p += m;
+                dst[i] = (sum == sum) ? (TOUT)(alt ? sum : fPloidy - sum) : NaN;
+            }
+        });
+}
+
+void SeqFile::ReadDosageBySample(int64_t start, int64_t count, void *out,
+    C_SVType sv, bool alt, bool sample_major)
+{
+    const size_t P = (size_t)fPloidy;
+    CdAbstractArray *g = FindArray(Root(), "genotype/data");
+    if (!g)
+    {
+        // no genotypes: the dosages in annotation/format/DS
+        if (sv == svFloat32)
+            DosageDSBySample(start, count, (C_Float32 *)out, alt, sample_major);
+        else if (sv == svFloat64)
+            DosageDSBySample(start, count, (C_Float64 *)out, alt, sample_major);
+        else
+        {
+            throw ErrCoreArray("invalid output type (%d): the file has no "
+                "genotypes, and the dosages in 'annotation/format/DS' are "
+                "GDS_SV_FLOAT32 or GDS_SV_FLOAT64", (int)sv);
+        }
+        return;
+    }
+    LoadGenoIndex();
+    CdAbstractArray *t = BySampleNode("genotype/~data", g->GetDLen(0), P);
+    switch (sv)
+    {
+    case svInt8:
+        GenoBySample(t, start, count, (C_Int8 *)out, 1, sample_major,
+            DosageEmit<C_Int8>{ P, alt, -1 });
+        break;
+    case svFloat32:
+        GenoBySample(t, start, count, (C_Float32 *)out, 1, sample_major,
+            DosageEmit<C_Float32>{ P, alt,
+            std::numeric_limits<C_Float32>::quiet_NaN() });
+        break;
+    case svFloat64:
+        GenoBySample(t, start, count, (C_Float64 *)out, 1, sample_major,
+            DosageEmit<C_Float64>{ P, alt,
+            std::numeric_limits<C_Float64>::quiet_NaN() });
+        break;
+    default:
+        throw ErrCoreArray("invalid output type (%d): dosages are "
+            "GDS_SV_INT8, GDS_SV_FLOAT32 or GDS_SV_FLOAT64", (int)sv);
+    }
+}
+
+void SeqFile::ReadPhaseBySample(int64_t start, int64_t count, C_Int8 *out,
+    bool sample_major)
+{
+    size_t elem;
+    PhaseNode(elem);
+    CdAbstractArray *t = BySampleNode("phase/~data",
+        (C_Int64)fVarSel.Total(), elem);
+    if (!fPhaseIdx.Loaded()) fPhaseIdx.LoadOnes((int64_t)fVarSel.Total());
+    LoadRowSel(fPhaseRows, fPhaseIdx, elem, false);
+    BySample(start, count, out, elem, sample_major,
+        [&](C_Int64 s, C_Int8 *dst) {
+            ReadSampleRows(t, fPhaseRows, elem, s, dst, svInt8);
+        });
 }
 
 } /* namespace CoreArrayGenetics */
