@@ -73,8 +73,11 @@ if(COREARRAY_WITH_GENETICS)
         target_link_libraries(seq_test PRIVATE m)
     endif()
     corearray_test_program(snp_test_cpp genetics/snp_test_cpp.cpp)
+    corearray_test_program(seq_test_cpp genetics/seq_test_cpp.cpp)
     corearray_test_program(snp_example ${COREARRAY_EXAMPLES}/snp_example.c)
     corearray_test_program(snp_example_cpp ${COREARRAY_EXAMPLES}/snp_example.cpp)
+    corearray_test_program(seq_example ${COREARRAY_EXAMPLES}/seq_example.c)
+    corearray_test_program(seq_example_cpp ${COREARRAY_EXAMPLES}/seq_example.cpp)
     corearray_add_test(snp_test $<TARGET_FILE:snp_test>
         ${COREARRAY_EXAMPLES}/data ${genetics_data})
     corearray_add_test(seq_test $<TARGET_FILE:seq_test>
@@ -85,4 +88,16 @@ if(COREARRAY_WITH_GENETICS)
         ${COREARRAY_EXAMPLES}/data/hapmap_geno.gds)
     corearray_add_test(snp_example_cpp $<TARGET_FILE:snp_example_cpp>
         ${COREARRAY_EXAMPLES}/data/hapmap_geno.gds)
+    corearray_add_test(seq_test_cpp $<TARGET_FILE:seq_test_cpp>
+        ${COREARRAY_EXAMPLES}/data ${genetics_data})
+    corearray_add_test(seq_example $<TARGET_FILE:seq_example>
+        ${COREARRAY_EXAMPLES}/data/CEU_Exon.gds)
+    corearray_add_test(seq_example_cpp $<TARGET_FILE:seq_example_cpp>
+        ${COREARRAY_EXAMPLES}/data/CEU_Exon.gds)
+    if(COREARRAY_WITH_CLOUD)
+        # The S3 test file is a SeqArray file.
+        corearray_add_test(cloud_seq $<TARGET_FILE:seq_example>
+            ${COREARRAY_TEST_URL_S3})
+        set_tests_properties(cloud_seq PROPERTIES LABELS network TIMEOUT 300)
+    endif()
 endif()

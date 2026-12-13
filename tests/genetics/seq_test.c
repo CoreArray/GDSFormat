@@ -352,6 +352,35 @@ static void check_fields(gds_seq_t *g, const char *name)
     }
 }
 
+/* The statistics against seqAlleleFreq() and seqMissing() of SeqArray. */
+static void check_stats(gds_seq_t *g)
+{
+    const int64_t ns = gds_seq_num_sample(g, 1), nv = gds_seq_num_variant(g, 1);
+    int64_t n, i, bad = 0;
+    double *rf = gread_f64("ref.freq", &n), *maf = gread_f64("maf", &n);
+    double *miss = gread_f64("missing", &n);
+    double *smiss = gread_f64("sample.missing", &n);
+    double *o1 = (double *)malloc(sizeof(double) * (size_t)(nv + 1));
+    double *o2 = (double *)malloc(sizeof(double) * (size_t)(nv + 1));
+    double *o3 = (double *)malloc(sizeof(double) * (size_t)(nv + 1));
+    double *o4 = (double *)malloc(sizeof(double) * (size_t)(ns + 1));
+    CHECK_OK(gds_seq_variant_stats(g, o1, o2, o3, nv));
+    for (i = 0; i < nv; i++)
+        if (!same_double(o1[i], rf[i]) || !same_double(o2[i], maf[i]) ||
+            !same_double(o3[i], miss[i])) bad++;
+    CHECK(bad == 0);
+    CHECK_OK(gds_seq_variant_stats(g, NULL, o2, NULL, nv));
+    for (i = 0; i < nv; i++) if (!same_double(o2[i], maf[i])) bad++;
+    CHECK_OK(gds_seq_sample_missing(g, o4, ns));
+    for (i = 0; i < ns; i++) if (!same_double(o4[i], smiss[i])) bad++;
+    if (bad) printf("  %lld wrong statistics\n", (long long)bad);
+    CHECK(bad == 0);
+    CHECK(gds_seq_variant_stats(g, o1, NULL, NULL, nv - 1) == -1 || nv == 0);
+    CHECK(gds_seq_sample_missing(g, o4, ns - 1) == -1 || ns == 0);
+    free(rf); free(maf); free(miss); free(smiss);
+    free(o1); free(o2); free(o3); free(o4);
+}
+
 /* The derived variables. */
 static void check_derived(gds_seq_t *g)
 {
@@ -452,6 +481,7 @@ static void test_selection(const char *fn, const char *name, int sub)
         check_str(g, 1, "sample.annotation/family", "sample.family");
     check_fields(g, name);
     check_derived(g);
+    check_stats(g);
 
     CHECK_OK(gds_seq_close(g));
 }
@@ -647,6 +677,13 @@ static void test_errors(const char *ceu, const char *small,
                                           GDS_SEQ_LAYOUT_SAMPLE_MAJOR));
     CHECK_OK(gds_seq_read_phase_by_variant(g, 0, 5, buf, 0,
                                            GDS_SEQ_LAYOUT_VARIANT_MAJOR));
+    {
+        double rf[1], miss[1];
+        CHECK_OK(gds_seq_select_variant_index(g, idx, 1, GDS_SEQ_SEL_SET));
+        CHECK_OK(gds_seq_variant_stats(g, rf, NULL, miss, 1));
+        CHECK(isnan(rf[0]) && isnan(miss[0]));
+        CHECK_OK(gds_seq_sample_missing(g, NULL, 0));
+    }
     CHECK_OK(gds_seq_close(g));
 
     /* an allele index above 127 does not fit in int8_t: the variant at index

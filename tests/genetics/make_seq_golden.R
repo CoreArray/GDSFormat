@@ -354,6 +354,15 @@ golden <- function(fn, name, chrom, from, to, info=character(),
         for (nm in info) put_values(fi, nm, info_values(f, nm))
         fo <- addfolder.gdsn(d, "format")
         for (nm in format) put_values(fo, nm, format_values(f, nm))
+        # statistics
+        put(d, "ref.freq", seqAlleleFreq(f, ref.allele=0L, verbose=FALSE),
+            "float64")
+        put(d, "maf", seqAlleleFreq(f, ref.allele=0L, minor=TRUE,
+            verbose=FALSE), "float64")
+        put(d, "missing", seqMissing(f, per.variant=TRUE, verbose=FALSE),
+            "float64")
+        put(d, "sample.missing", seqMissing(f, per.variant=FALSE,
+            verbose=FALSE), "float64")
         # derived variables
         for (nm in c("$ref", "$alt", "$chrom_pos", "$chrom_pos_allele"))
             put(d, nm, seqGetData(f, nm))

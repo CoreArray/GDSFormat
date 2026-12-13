@@ -84,6 +84,8 @@ jobs:
           ./smoke_test
           ./snp_example ../examples/data/hapmap_geno.gds
           ./snp_example_cpp ../examples/data/hapmap_geno.gds
+          ./seq_example ../examples/data/CEU_Exon.gds
+          ./seq_example_cpp ../examples/data/CEU_Exon.gds
 
       - name: Use the installed library with pkg-config
         run: |
@@ -100,7 +102,11 @@ jobs:
           c++ ../examples/smoke_test.cpp  $flags -o smoke_test
           cc  ../examples/snp_example.c   $flags -o snp_example
           c++ ../examples/snp_example.cpp $flags -o snp_example_cpp
+          cc  ../examples/seq_example.c   $flags -o seq_example
+          c++ ../examples/seq_example.cpp $flags -o seq_example_cpp
           ./capi_smoke
           ./smoke_test
           ./snp_example ../examples/data/hapmap_geno.gds
           ./snp_example_cpp ../examples/data/hapmap_geno.gds
+          ./seq_example ../examples/data/CEU_Exon.gds
+          ./seq_example_cpp ../examples/data/CEU_Exon.gds
