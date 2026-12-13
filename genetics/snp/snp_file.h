@@ -62,9 +62,6 @@ private:
     bool fSNPMajor;  // the file dims are [snp, sample] ("sample.order")
     Selection fSampSel, fSNPSel;
 
-    void SelectID(const char *var, Selection &sel, const char *what,
-        const char *const *ids, int64_t n, SelAction action);
-
     /* Read the selected SNPs [start, +count) with all selected samples
      * (by_snp), or the reverse, in the layout of the file into `buf` as
      * `sv`. */

@@ -104,4 +104,22 @@ void Selection::FileRange(int64_t start, int64_t count, C_Int32 &file_start,
     sel = &fMask[(size_t)file_start];
 }
 
+std::vector<C_UInt8> Selection::Save() const
+{
+    std::vector<C_UInt8> bits((fTotal + 7) / 8, 0);
+    for (size_t i = 0; i < fTotal; i++)
+        if (fMask[i]) bits[i >> 3] |= (C_UInt8)(1u << (i & 7));
+    return bits;
+}
+
+void Selection::Restore(const std::vector<C_UInt8> &bits)
+{
+    if (bits.size() != (fTotal + 7) / 8)
+        throw ErrCoreArray("internal error: the saved selection has a wrong length");
+    std::vector<C_BOOL> set(fTotal);
+    for (size_t i = 0; i < fTotal; i++)
+        set[i] = (bits[i >> 3] >> (i & 7)) & 1;
+    Combine(set, SEL_SET);
+}
+
 } /* namespace CoreArrayGenetics */

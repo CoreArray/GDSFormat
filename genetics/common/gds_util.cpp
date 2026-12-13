@@ -7,6 +7,7 @@
 #include "capi_internal.h"
 
 #include <cstring>
+#include <unordered_set>
 
 using namespace CoreArray;
 
@@ -44,6 +45,12 @@ gds_file_t *OpenFileRead(const char *filename)
     return f;
 }
 
+std::string FileLabel(CdGDSFile &file)
+{
+    return file.FileName().empty() ? std::string("the file") :
+        "'" + file.FileName() + "'";
+}
+
 // ---------------------------------------------------------------------------
 // Nodes and attributes
 
@@ -59,6 +66,19 @@ CdAbstractArray *FindArray(CdGDSFolder &root, const char *path)
     if (!obj) return NULL;
     CdAbstractArray *a = dynamic_cast<CdAbstractArray *>(obj);
     if (!a) throw ErrCoreArray("'%s' is not an array", path);
+    return a;
+}
+
+CdAbstractArray *Var1D(CdGDSFolder &root, const char *name, size_t n,
+    const char *per)
+{
+    CdAbstractArray *a = FindArray(root, name);
+    if (!a) throw ErrCoreArray("no variable '%s'", name);
+    if (Length1D(a) != (int64_t)n)
+    {
+        throw ErrCoreArray("'%s' is not a 1-D array with one element per %s",
+            name, per);
+    }
     return a;
 }
 
@@ -143,6 +163,72 @@ int64_t PackStrings(const std::vector<UTF8String> &s, char *buf,
         }
     }
     return total;
+}
+
+void CheckBuffer(const void *out, int64_t n, int64_t need)
+{
+    if (need > 0 && !out) throw ErrCoreArray("the output buffer is NULL");
+    if (n < need)
+    {
+        throw ErrCoreArray("the output buffer holds %lld values, but %lld "
+            "are needed", (long long)n, (long long)need);
+    }
+}
+
+void ReadVarNumber(CdAbstractArray *a, const Selection &sel, const char *what,
+    int64_t start, int64_t count, void *buf, int64_t n, int out_svtype)
+{
+    sel.CheckRange(start, count, what);
+    CheckBuffer(buf, n, count);
+    const C_SVType sv = (C_SVType)out_svtype;
+    if (!COREARRAY_SV_NUMERIC(sv) || sv == svCustomInt || sv == svCustomUInt ||
+        sv == svCustomFloat)
+    {
+        throw ErrCoreArray("invalid output type (%d): use a gds_svtype_t "
+            "number, or the _str function for strings", out_svtype);
+    }
+    ReadSelected(a, sel, start, count, buf, sv);
+}
+
+int64_t ReadVarString(CdAbstractArray *a, const Selection &sel,
+    const char *what, int64_t start, int64_t count, char *buf,
+    int64_t bufsize, int32_t *lengths)
+{
+    sel.CheckRange(start, count, what);
+    std::vector<UTF8String> s((size_t)count);
+    if (count > 0) ReadSelected(a, sel, start, count, &s[0], svStrUTF8);
+    return PackStrings(s, buf, bufsize, lengths);
+}
+
+// ---------------------------------------------------------------------------
+// Selection
+
+void SelectByID(CdAbstractArray *a, Selection &sel, const char *what,
+    const char *const *ids, int64_t n, SelAction action)
+{
+    if (n < 0) throw ErrCoreArray("the number of IDs is negative");
+    if (n > 0 && !ids) throw ErrCoreArray("the IDs are NULL");
+    std::unordered_set<std::string> want, found;
+    for (int64_t i = 0; i < n; i++)
+    {
+        if (!ids[i]) throw ErrCoreArray("ID %lld is NULL", (long long)i);
+        want.insert(ids[i]);
+    }
+
+    std::vector<C_BOOL> set(sel.Total(), 0);
+    ScanArray<UTF8String>(a, svStrUTF8,
+        [&](size_t i, const UTF8String &s) {
+            if (want.count(s)) { set[i] = 1; found.insert(s); }
+        });
+    if (found.size() < want.size())
+    {
+        for (int64_t i = 0; i < n; i++)
+        {
+            if (!found.count(ids[i]))
+                throw ErrCoreArray("%s '%s' is not in the file", what, ids[i]);
+        }
+    }
+    sel.Combine(set, action);
 }
 
 } /* namespace CoreArrayGenetics */

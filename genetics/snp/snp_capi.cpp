@@ -7,8 +7,6 @@
 #include "capi_internal.h"
 #include "snp_file.h"
 
-#include <vector>
-
 using namespace CoreArray;
 using namespace CoreArrayGenetics;
 
@@ -39,52 +37,7 @@ void check_matrix_buffer(SNPFile &f, bool by_snp, int64_t start,
         by_snp ? "SNPs" : "samples");
     const int64_t other = by_snp ? (int64_t)f.SampleSel().Count() :
         (int64_t)f.SNPSel().Count();
-    const int64_t need = count * other;
-    if (need > 0 && !out) throw ErrCoreArray("the output buffer is NULL");
-    if (n < need)
-    {
-        throw ErrCoreArray("the output buffer holds %lld values, but %lld "
-            "are needed", (long long)n, (long long)need);
-    }
-}
-
-void check_vector_buffer(const void *out, int64_t n, size_t need)
-{
-    if (need > 0 && !out) throw ErrCoreArray("the output buffer is NULL");
-    if (n < (int64_t)need)
-    {
-        throw ErrCoreArray("the output buffer holds %lld values, but %lld "
-            "are needed", (long long)n, (long long)need);
-    }
-}
-
-int read_var(SNPFile &f, bool sample, const char *name, int64_t start,
-    int64_t count, void *buf, int64_t n, gds_svtype_t out_svtype)
-{
-    CdAbstractArray *a = sample ? f.SampleVar(name) : f.SNPVar(name);
-    Selection &sel = sample ? f.SampleSel() : f.SNPSel();
-    sel.CheckRange(start, count, sample ? "samples" : "SNPs");
-    check_vector_buffer(buf, n, (size_t)count);
-    const C_SVType sv = (C_SVType)out_svtype;
-    if (!COREARRAY_SV_NUMERIC(sv) || sv == svCustomInt || sv == svCustomUInt ||
-        sv == svCustomFloat)
-    {
-        throw ErrCoreArray("invalid output type (%d): use a gds_svtype_t "
-            "number, or the _str function for strings", (int)out_svtype);
-    }
-    ReadSelected(a, sel, start, count, buf, sv);
-    return 0;
-}
-
-int64_t read_str(SNPFile &f, bool sample, const char *name, int64_t start,
-    int64_t count, char *buf, int64_t bufsize, int32_t *lengths)
-{
-    CdAbstractArray *a = sample ? f.SampleVar(name) : f.SNPVar(name);
-    Selection &sel = sample ? f.SampleSel() : f.SNPSel();
-    sel.CheckRange(start, count, sample ? "samples" : "SNPs");
-    std::vector<UTF8String> s((size_t)count);
-    if (count > 0) ReadSelected(a, sel, start, count, &s[0], svStrUTF8);
-    return PackStrings(s, buf, bufsize, lengths);
+    CheckBuffer(out, n, count * other);
 }
 
 int read_dosage(gds_snp_t *g, bool by_snp, int64_t start, int64_t count,
@@ -263,7 +216,7 @@ int gds_snp_get_sample_mask(gds_snp_t *g, uint8_t *mask, int64_t n)
 {
     GDS_TRY_INT({
         Selection &s = snp_of(g).SampleSel();
-        check_vector_buffer(mask, n, s.Total());
+        CheckBuffer(mask, n, (int64_t)s.Total());
         for (size_t i = 0; i < s.Total(); i++) mask[i] = s.Mask()[i] ? 1 : 0;
         return 0;
     })
@@ -273,7 +226,7 @@ int gds_snp_get_snp_mask(gds_snp_t *g, uint8_t *mask, int64_t n)
 {
     GDS_TRY_INT({
         Selection &s = snp_of(g).SNPSel();
-        check_vector_buffer(mask, n, s.Total());
+        CheckBuffer(mask, n, (int64_t)s.Total());
         for (size_t i = 0; i < s.Total(); i++) mask[i] = s.Mask()[i] ? 1 : 0;
         return 0;
     })
@@ -285,8 +238,10 @@ int gds_snp_read_sample_var(gds_snp_t *g, const char *name, int64_t start,
                             gds_svtype_t out_svtype)
 {
     GDS_TRY_INT({
-        return read_var(snp_of(g), true, name, start, count, buf, n,
-            out_svtype);
+        SNPFile &f = snp_of(g);
+        ReadVarNumber(f.SampleVar(name), f.SampleSel(), "samples", start,
+            count, buf, n, out_svtype);
+        return 0;
     })
 }
 
@@ -295,8 +250,10 @@ int gds_snp_read_snp_var(gds_snp_t *g, const char *name, int64_t start,
                          gds_svtype_t out_svtype)
 {
     GDS_TRY_INT({
-        return read_var(snp_of(g), false, name, start, count, buf, n,
-            out_svtype);
+        SNPFile &f = snp_of(g);
+        ReadVarNumber(f.SNPVar(name), f.SNPSel(), "SNPs", start, count, buf,
+            n, out_svtype);
+        return 0;
     })
 }
 
@@ -305,8 +262,9 @@ int64_t gds_snp_read_sample_str(gds_snp_t *g, const char *name, int64_t start,
                                 int32_t *lengths)
 {
     GDS_TRY_INT({
-        return read_str(snp_of(g), true, name, start, count, buf, bufsize,
-            lengths);
+        SNPFile &f = snp_of(g);
+        return ReadVarString(f.SampleVar(name), f.SampleSel(), "samples",
+            start, count, buf, bufsize, lengths);
     })
 }
 
@@ -315,8 +273,9 @@ int64_t gds_snp_read_snp_str(gds_snp_t *g, const char *name, int64_t start,
                              int32_t *lengths)
 {
     GDS_TRY_INT({
-        return read_str(snp_of(g), false, name, start, count, buf, bufsize,
-            lengths);
+        SNPFile &f = snp_of(g);
+        return ReadVarString(f.SNPVar(name), f.SNPSel(), "SNPs", start,
+            count, buf, bufsize, lengths);
     })
 }
 
@@ -386,7 +345,7 @@ int gds_snp_sample_missing(gds_snp_t *g, double *missing, int64_t n)
 {
     GDS_TRY_INT({
         SNPFile &f = snp_of(g);
-        check_vector_buffer(missing, n, f.SampleSel().Count());
+        CheckBuffer(missing, n, (int64_t)f.SampleSel().Count());
         if (missing) f.SampleMissing(missing);
         return 0;
     })

@@ -14,7 +14,6 @@
 #include <cstring>
 #include <limits>
 #include <string>
-#include <unordered_set>
 
 using namespace CoreArray;
 
@@ -75,9 +74,7 @@ inline bool IsValid(double v) { return v == v; }
 SNPFile::SNPFile(gds_file_t *file, bool owned): GeneticsFile(file, owned)
 {
     CdGDSFolder &root = Root();
-    // the file name is empty for a cloud file
-    const std::string fn = File().FileName().empty() ? "the file" :
-        "'" + File().FileName() + "'";
+    const std::string fn = FileLabel(File());
 
     // FileFormat, if any
     std::string fmt;
@@ -87,7 +84,8 @@ SNPFile::SNPFile(gds_file_t *file, bool owned): GeneticsFile(file, owned)
         {
             throw ErrCoreArray(
                 "%s is a SeqArray file (FileFormat=SEQ_ARRAY), "
-                "not a SNP GDS file.", fn.c_str());
+                "not a SNP GDS file: open it with gds_seq_open().",
+                fn.c_str());
         }
         if (fmt == "SC_ARRAY")
         {
@@ -113,7 +111,16 @@ SNPFile::SNPFile(gds_file_t *file, bool owned): GeneticsFile(file, owned)
     if (n_samp < 0)
         throw ErrCoreArray("%sinvalid dimension of 'sample.id'.", ERR_SNP);
     a = FindArray(root, "snp.id");
-    if (!a) throw ErrCoreArray("%sno 'snp.id' variable.", ERR_SNP);
+    if (!a)
+    {
+        if (FindNode(root, "variant.id") && FindNode(root, "genotype/data"))
+        {
+            throw ErrCoreArray("%sno 'snp.id' variable; %s looks like a "
+                "SeqArray file: open it with gds_seq_open().", ERR_SNP,
+                fn.c_str());
+        }
+        throw ErrCoreArray("%sno 'snp.id' variable.", ERR_SNP);
+    }
     const int64_t n_snp = Length1D(a);
     if (n_snp < 0)
         throw ErrCoreArray("%sinvalid dimension of 'snp.id'.", ERR_SNP);
@@ -173,66 +180,23 @@ SNPFile::SNPFile(gds_file_t *file, bool owned): GeneticsFile(file, owned)
 
 CdAbstractArray *SNPFile::SampleVar(const char *name)
 {
-    CdAbstractArray *a = FindArray(Root(), name);
-    if (!a) throw ErrCoreArray("no variable '%s'", name);
-    if (Length1D(a) != (int64_t)fSampSel.Total())
-    {
-        throw ErrCoreArray(
-            "'%s' is not a 1-D array with one element per sample", name);
-    }
-    return a;
+    return Var1D(Root(), name, fSampSel.Total(), "sample");
 }
 
 CdAbstractArray *SNPFile::SNPVar(const char *name)
 {
-    CdAbstractArray *a = FindArray(Root(), name);
-    if (!a) throw ErrCoreArray("no variable '%s'", name);
-    if (Length1D(a) != (int64_t)fSNPSel.Total())
-    {
-        throw ErrCoreArray(
-            "'%s' is not a 1-D array with one element per SNP", name);
-    }
-    return a;
-}
-
-void SNPFile::SelectID(const char *var, Selection &sel, const char *what,
-    const char *const *ids, int64_t n, SelAction action)
-{
-    if (n < 0) throw ErrCoreArray("the number of IDs is negative");
-    if (n > 0 && !ids) throw ErrCoreArray("the IDs are NULL");
-    std::unordered_set<std::string> want, found;
-    for (int64_t i = 0; i < n; i++)
-    {
-        if (!ids[i]) throw ErrCoreArray("ID %lld is NULL", (long long)i);
-        want.insert(ids[i]);
-    }
-
-    std::vector<C_BOOL> set(sel.Total(), 0);
-    CdAbstractArray *a = FindArray(Root(), var);
-    ScanArray<UTF8String>(a, svStrUTF8,
-        [&](size_t i, const UTF8String &s) {
-            if (want.count(s)) { set[i] = 1; found.insert(s); }
-        });
-    if (found.size() < want.size())
-    {
-        for (int64_t i = 0; i < n; i++)
-        {
-            if (!found.count(ids[i]))
-                throw ErrCoreArray("%s '%s' is not in the file", what, ids[i]);
-        }
-    }
-    sel.Combine(set, action);
+    return Var1D(Root(), name, fSNPSel.Total(), "SNP");
 }
 
 void SNPFile::SelectSampleID(const char *const *ids, int64_t n,
     SelAction action)
 {
-    SelectID("sample.id", fSampSel, "sample", ids, n, action);
+    SelectByID(SampleVar("sample.id"), fSampSel, "sample", ids, n, action);
 }
 
 void SNPFile::SelectSNPID(const char *const *ids, int64_t n, SelAction action)
 {
-    SelectID("snp.id", fSNPSel, "SNP", ids, n, action);
+    SelectByID(SNPVar("snp.id"), fSNPSel, "SNP", ids, n, action);
 }
 
 void SNPFile::SelectChrom(const char *chrom, int64_t from, int64_t to,

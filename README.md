@@ -52,15 +52,15 @@ This installs:
 
 ### CMake options
 
-| Option                        | Default | Meaning                              |
-|-------------------------------|---------|--------------------------------------|
-| `BUILD_SHARED_LIBS`           | `ON`    | Shared library (`OFF` → static)      |
-| `COREARRAY_USE_SYSTEM_ZLIB`   | `ON`    | Link system zlib                     |
-| `COREARRAY_USE_SYSTEM_LZ4`    | `ON`    | Link system lz4                      |
-| `COREARRAY_USE_SYSTEM_LZMA`   | `ON`    | Link system xz/lzma                  |
-| `COREARRAY_WITH_CLOUD`        | `ON`    | Cloud access (needs libcurl)         |
-| `COREARRAY_WITH_GENETICS`     | `ON`    | Readers of SNP GDS files (SNPRelate) |
-| `COREARRAY_BUILD_TESTS`       | `OFF`   | Build the tests and examples         |
+| Option                        | Default | Meaning                                           |
+|-------------------------------|---------|---------------------------------------------------|
+| `BUILD_SHARED_LIBS`           | `ON`    | Shared library (`OFF` → static)                   |
+| `COREARRAY_USE_SYSTEM_ZLIB`   | `ON`    | Link system zlib                                  |
+| `COREARRAY_USE_SYSTEM_LZ4`    | `ON`    | Link system lz4                                   |
+| `COREARRAY_USE_SYSTEM_LZMA`   | `ON`    | Link system xz/lzma                               |
+| `COREARRAY_WITH_CLOUD`        | `ON`    | Cloud access (needs libcurl)                      |
+| `COREARRAY_WITH_GENETICS`     | `ON`    | Readers of SNP GDS (SNPRelate) and SeqArray files |
+| `COREARRAY_BUILD_TESTS`       | `OFF`   | Build the tests and examples                      |
 
 ### Tests
 

@@ -15,7 +15,7 @@ namespace CoreArrayGenetics {
 
 
 /* How a new set is combined with the current selection. The values are those
- * of gds_snp_sel_t (and later gds_seq_sel_t). */
+ * of gds_snp_sel_t and gds_seq_sel_t. */
 enum SelAction { SEL_SET = 0, SEL_INTERSECT = 1, SEL_UNION = 2 };
 
 /* Throws if `action` is not a SelAction. */
@@ -58,6 +58,11 @@ public:
      * elements, and `sel` points to their mask. */
     void FileRange(int64_t start, int64_t count, C_Int32 &file_start,
         C_Int32 &file_len, const C_BOOL *&sel) const;
+
+    /* The selection packed in bits, to be restored by Restore(). */
+    std::vector<C_UInt8> Save() const;
+    /* Restore a selection returned by Save(). */
+    void Restore(const std::vector<C_UInt8> &bits);
 
 private:
     size_t fTotal;

@@ -16,7 +16,7 @@ option(COREARRAY_USE_SYSTEM_LZ4  "Link the system lz4 instead of a vendored copy
 option(COREARRAY_USE_SYSTEM_LZMA "Link the system lzma (xz) instead of a vendored copy" ON)
 option(BUILD_SHARED_LIBS "Build a shared library (OFF builds a static library)" ON)
 option(COREARRAY_WITH_CLOUD "Build cloud (HTTP/S3/GCS/Azure) access; needs libcurl, and OpenSSL except on macOS and Windows" ON)
-option(COREARRAY_WITH_GENETICS "Build the readers of SNP GDS (SNPRelate) files" ON)
+option(COREARRAY_WITH_GENETICS "Build the readers of SNP GDS (SNPRelate) and SeqArray files" ON)
 option(COREARRAY_BUILD_TESTS "Build the tests and examples; run them with ctest" OFF)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
@@ -157,8 +157,9 @@ else()
 endif()
 
 # ---------------------------------------------------------------------------
-# Genetics: read-only C APIs for the GDS files of SNPRelate (corearray_snp.h).
-# Sources live in genetics/: common/ is shared, snp/ is the SNP GDS reader.
+# Genetics: read-only C APIs for the GDS files of SNPRelate (corearray_snp.h)
+# and SeqArray (corearray_seq.h). Sources live in genetics/: common/ is
+# shared, snp/ is the SNP GDS reader, and seq/ the SeqArray reader.
 # ---------------------------------------------------------------------------
 set(COREARRAY_GENETICS_HEADERS "")
 if(COREARRAY_WITH_GENETICS)
@@ -166,18 +167,22 @@ if(COREARRAY_WITH_GENETICS)
         ${CMAKE_CURRENT_SOURCE_DIR}/genetics/common/selection.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/genetics/common/gds_util.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/genetics/snp/snp_file.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/genetics/snp/snp_capi.cpp)
+        ${CMAKE_CURRENT_SOURCE_DIR}/genetics/snp/snp_capi.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/genetics/seq/seq_file.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/genetics/seq/seq_capi.cpp)
     target_include_directories(CoreArray
         PUBLIC
             $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/genetics/snp>
+            $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/genetics/seq>
         PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/genetics/common)
     list(APPEND COREARRAY_GENETICS_HEADERS
         ${CMAKE_CURRENT_SOURCE_DIR}/genetics/snp/corearray_snp.h
-        ${CMAKE_CURRENT_SOURCE_DIR}/genetics/snp/corearray_snp.hpp)
-    message(STATUS "CoreArray: genetics (SNP GDS) ENABLED")
+        ${CMAKE_CURRENT_SOURCE_DIR}/genetics/snp/corearray_snp.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/genetics/seq/corearray_seq.h)
+    message(STATUS "CoreArray: genetics (SNP GDS, SeqArray) ENABLED")
 else()
-    message(STATUS "CoreArray: genetics (SNP GDS) disabled")
+    message(STATUS "CoreArray: genetics (SNP GDS, SeqArray) disabled")
 endif()
 
 # ---------------------------------------------------------------------------

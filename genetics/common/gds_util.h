@@ -12,6 +12,7 @@
 
 #include <CoreArray/CoreArray.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -46,11 +47,21 @@ protected:
 /* Open a file read-only with gds_open(); throws on error. */
 gds_file_t *OpenFileRead(const char *filename);
 
+/* The file for messages: its name in quotes, or "the file" if it has none
+ * (a cloud file). */
+std::string FileLabel(CdGDSFile &file);
+
 /* The node at `path` from the root, or NULL if there is none. */
 CdGDSObj *FindNode(CdGDSFolder &root, const char *path);
 /* The array at `path`, or NULL if there is none; throws if the node is not an
  * array. */
 CdAbstractArray *FindArray(CdGDSFolder &root, const char *path);
+
+/* The variable `name` with one element per sample (or variant, ...), `n` in
+ * all; throws if there is none or it is not a 1-D array of `n` elements.
+ * `per` names the elements in the message, e.g. "sample". */
+CdAbstractArray *Var1D(CdGDSFolder &root, const char *name, size_t n,
+    const char *per);
 
 /* True and the value in `out` if `obj` has a string attribute `name`. */
 bool GetAttrStr(CdGDSObj *obj, const char *name, std::string &out);
@@ -73,6 +84,26 @@ void ReadSelected(CdAbstractArray *a, const Selection &sel, int64_t start,
 int64_t PackStrings(const std::vector<UTF8String> &s, char *buf,
     int64_t bufsize, int32_t *lengths);
 
+/* Throws unless `out` can hold `need` values: it holds `n`, and is not NULL
+ * if need > 0. */
+void CheckBuffer(const void *out, int64_t n, int64_t need);
+
+/* The functions behind gds_*_read_*_var() and gds_*_read_*_str(): read the
+ * selected elements [start, start+count) of the 1-D variable `a`, whose
+ * elements correspond to those of `sel` (`what` names them in messages),
+ * as numbers of the gds_svtype_t `out_svtype` or as packed strings. */
+void ReadVarNumber(CdAbstractArray *a, const Selection &sel, const char *what,
+    int64_t start, int64_t count, void *buf, int64_t n, int out_svtype);
+int64_t ReadVarString(CdAbstractArray *a, const Selection &sel,
+    const char *what, int64_t start, int64_t count, char *buf,
+    int64_t bufsize, int32_t *lengths);
+
+/* Combine with `sel` the elements of the 1-D variable `a` whose value (as
+ * text) is in ids[0..n); throws if an ID is not in `a`. `what` names an
+ * element in the message, e.g. "sample". */
+void SelectByID(CdAbstractArray *a, Selection &sel, const char *what,
+    const char *const *ids, int64_t n, SelAction action);
+
 /* The number of elements read at a time when a whole variable is scanned. */
 const size_t SCAN_CHUNK = 65536;
 
@@ -92,6 +123,34 @@ void ScanArray(CdAbstractArray *a, C_SVType sv, F f)
         a->ReadData(&s, &len, &buf[0], sv);
         for (C_Int32 i = 0; i < len; i++)
             f((size_t)(st + i), buf[(size_t)i]);
+    }
+}
+
+/* Copy the rows x cols elements of `in` (in C order, each of `elem` values)
+ * to `out` transposed: element (r, c) goes to out[(c * ostride + r) * elem],
+ * so that a block of columns of a wider matrix can be filled. In tiles, to
+ * use the cache. */
+template<typename T>
+void TransposeTo(const T *in, size_t rows, size_t cols, size_t elem, T *out,
+    size_t ostride)
+{
+    const size_t B = 32;
+    for (size_t r0 = 0; r0 < rows; r0 += B)
+    {
+        const size_t r1 = std::min(rows, r0 + B);
+        for (size_t c0 = 0; c0 < cols; c0 += B)
+        {
+            const size_t c1 = std::min(cols, c0 + B);
+            for (size_t r = r0; r < r1; r++)
+            {
+                for (size_t c = c0; c < c1; c++)
+                {
+                    const T *s = in + (r * cols + c) * elem;
+                    T *d = out + (c * ostride + r) * elem;
+                    for (size_t e = 0; e < elem; e++) d[e] = s[e];
+                }
+            }
+        }
     }
 }
 
