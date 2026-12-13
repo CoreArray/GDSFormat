@@ -158,8 +158,9 @@ endif()
 
 # ---------------------------------------------------------------------------
 # Genetics: read-only C APIs for the GDS files of SNPRelate (corearray_snp.h)
-# and SeqArray (corearray_seq.h). Sources live in genetics/: common/ is
-# shared, snp/ is the SNP GDS reader, and seq/ the SeqArray reader.
+# and SeqArray (corearray_seq.h), with header-only C++ wrappers (.hpp). Sources
+# live in genetics/: common/ is shared, snp/ is the SNP GDS reader, seq/ the
+# SeqArray reader, and corearray_genetics.hpp is shared by the C++ wrappers.
 # ---------------------------------------------------------------------------
 set(COREARRAY_GENETICS_HEADERS "")
 if(COREARRAY_WITH_GENETICS)
@@ -172,6 +173,7 @@ if(COREARRAY_WITH_GENETICS)
         ${CMAKE_CURRENT_SOURCE_DIR}/genetics/seq/seq_capi.cpp)
     target_include_directories(CoreArray
         PUBLIC
+            $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/genetics>
             $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/genetics/snp>
             $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/genetics/seq>
         PRIVATE
@@ -179,7 +181,9 @@ if(COREARRAY_WITH_GENETICS)
     list(APPEND COREARRAY_GENETICS_HEADERS
         ${CMAKE_CURRENT_SOURCE_DIR}/genetics/snp/corearray_snp.h
         ${CMAKE_CURRENT_SOURCE_DIR}/genetics/snp/corearray_snp.hpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/genetics/seq/corearray_seq.h)
+        ${CMAKE_CURRENT_SOURCE_DIR}/genetics/seq/corearray_seq.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/genetics/seq/corearray_seq.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/genetics/corearray_genetics.hpp)
     message(STATUS "CoreArray: genetics (SNP GDS, SeqArray) ENABLED")
 else()
     message(STATUS "CoreArray: genetics (SNP GDS, SeqArray) disabled")

@@ -21,84 +21,13 @@
 #define COREARRAY_SNP_HPP_
 
 #include "corearray_snp.h"
+#include "corearray_genetics.hpp"
 
 #include <cstdint>
-#include <stdexcept>
 #include <string>
 #include <vector>
 
 namespace gds {
-
-/* An error reported by the library. */
-class Error: public std::runtime_error
-{
-public:
-    explicit Error(const std::string &msg): std::runtime_error(msg) {}
-};
-
-namespace detail {
-
-inline void check(int64_t rc)
-{
-    if (rc < 0) throw Error(gds_last_error());
-}
-
-template<typename T> struct SVType;
-template<> struct SVType<int8_t>   { static const gds_svtype_t value = GDS_SV_INT8; };
-template<> struct SVType<uint8_t>  { static const gds_svtype_t value = GDS_SV_UINT8; };
-template<> struct SVType<int16_t>  { static const gds_svtype_t value = GDS_SV_INT16; };
-template<> struct SVType<uint16_t> { static const gds_svtype_t value = GDS_SV_UINT16; };
-template<> struct SVType<int32_t>  { static const gds_svtype_t value = GDS_SV_INT32; };
-template<> struct SVType<uint32_t> { static const gds_svtype_t value = GDS_SV_UINT32; };
-template<> struct SVType<int64_t>  { static const gds_svtype_t value = GDS_SV_INT64; };
-template<> struct SVType<uint64_t> { static const gds_svtype_t value = GDS_SV_UINT64; };
-template<> struct SVType<float>    { static const gds_svtype_t value = GDS_SV_FLOAT32; };
-template<> struct SVType<double>   { static const gds_svtype_t value = GDS_SV_FLOAT64; };
-
-/* Unpack the result of a _str function into strings. */
-template<typename F>
-std::vector<std::string> read_strings(int64_t count, F read)
-{
-    std::vector<std::string> out;
-    if (count <= 0) return out;
-    std::vector<int32_t> len((size_t)count);
-    int64_t total = read((char *)NULL, (int64_t)0, &len[0]);
-    check(total);
-    std::string buf((size_t)total, '\0');
-    if (total > 0) check(read(&buf[0], total, &len[0]));
-    out.reserve((size_t)count);
-    size_t off = 0;
-    for (size_t i = 0; i < (size_t)count; i++)
-    {
-        out.push_back(buf.substr(off, (size_t)len[i]));
-        off += (size_t)len[i];
-    }
-    return out;
-}
-
-inline std::vector<const char *> c_strings(const std::vector<std::string> &s)
-{
-    std::vector<const char *> p(s.size());
-    for (size_t i = 0; i < s.size(); i++) p[i] = s[i].c_str();
-    return p;
-}
-
-} /* namespace detail */
-
-/* The memory layout of a genotype matrix (gds_snp_layout_t). */
-enum class Layout
-{
-    SNPMajor    = GDS_SNP_LAYOUT_SNP_MAJOR,     /* [snp][sample]    */
-    SampleMajor = GDS_SNP_LAYOUT_SAMPLE_MAJOR   /* [sample][snp]    */
-};
-
-/* How a new selection is combined with the current one (gds_snp_sel_t). */
-enum class Sel
-{
-    Set       = GDS_SNP_SEL_SET,
-    Intersect = GDS_SNP_SEL_INTERSECT,
-    Union     = GDS_SNP_SEL_UNION
-};
 
 /* The statistics of the selected SNPs (gds_snp_snp_stats()). */
 struct SNPStats
@@ -289,7 +218,7 @@ public:
         Layout layout = Layout::SNPMajor) const
     {
         if (count < 0) count = num_snp() - start;
-        std::vector<int8_t> v(matrix_size(count, num_sample()));
+        std::vector<int8_t> v(detail::matrix_size(count, num_sample()));
         detail::check(gds_snp_read_geno_by_snp(g_, start, count, v.data(),
             (int64_t)v.size(), (gds_snp_layout_t)layout));
         return v;
@@ -298,7 +227,7 @@ public:
         Layout layout = Layout::SampleMajor) const
     {
         if (count < 0) count = num_sample() - start;
-        std::vector<int8_t> v(matrix_size(count, num_snp()));
+        std::vector<int8_t> v(detail::matrix_size(count, num_snp()));
         detail::check(gds_snp_read_geno_by_sample(g_, start, count, v.data(),
             (int64_t)v.size(), (gds_snp_layout_t)layout));
         return v;
@@ -309,7 +238,7 @@ public:
         Layout layout = Layout::SNPMajor) const
     {
         if (count < 0) count = num_snp() - start;
-        std::vector<T> v(matrix_size(count, num_sample()));
+        std::vector<T> v(detail::matrix_size(count, num_sample()));
         detail::check(gds_snp_read_dosage_by_snp(g_, start, count, v.data(),
             (int64_t)v.size(), detail::SVType<T>::value,
             (gds_snp_layout_t)layout));
@@ -320,7 +249,7 @@ public:
         Layout layout = Layout::SampleMajor) const
     {
         if (count < 0) count = num_sample() - start;
-        std::vector<T> v(matrix_size(count, num_snp()));
+        std::vector<T> v(detail::matrix_size(count, num_snp()));
         detail::check(gds_snp_read_dosage_by_sample(g_, start, count,
             v.data(), (int64_t)v.size(), detail::SVType<T>::value,
             (gds_snp_layout_t)layout));
@@ -346,11 +275,6 @@ public:
 
 private:
     gds_snp_t *g_;
-
-    static size_t matrix_size(int64_t count, int64_t other)
-    {
-        return (count > 0 && other > 0) ? (size_t)count * (size_t)other : 0;
-    }
 };
 
 } /* namespace gds */

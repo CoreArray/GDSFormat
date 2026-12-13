@@ -46,6 +46,7 @@ This installs:
 ```
 <prefix>/lib/libCoreArray.so.<ver>      (+ .so.N and .so symlinks)
 <prefix>/include/CoreArray/*.h
+<prefix>/include/corearray*.h, corearray*.hpp   (C API, genetics readers)
 <prefix>/lib/pkgconfig/corearray.pc
 <prefix>/lib/cmake/CoreArray/CoreArray*.cmake
 ```
@@ -227,6 +228,59 @@ gds_snp_close(g);
 class `gds::SNPFile` returns `std::vector`s and throws `gds::Error`. See
 [`examples/snp_example.c`](examples/snp_example.c) and
 [`examples/snp_example.cpp`](examples/snp_example.cpp).
+
+### SeqArray files
+
+`<corearray_seq.h>` reads SeqArray files, the GDS format of the
+[SeqArray](https://bioconductor.org/packages/SeqArray) R package for variant
+calls (e.g. converted from VCF): genotypes of any ploidy with multi-allelic
+variants, phases, dosages, the INFO and FORMAT fields, and sample and variant
+annotation. It is read-only, and works on local files and cloud URLs.
+Functions start with `gds_seq_`.
+
+```c
+#include <corearray_seq.h>
+
+gds_seq_t *g = gds_seq_open("CEU_Exon.gds");
+gds_seq_select_chrom(g, "1", 0, 50000000, GDS_SEQ_SEL_SET);   /* chr1:0-50 Mb */
+int64_t ns = gds_seq_num_sample(g, 1), nv = gds_seq_num_variant(g, 1);
+int p = gds_seq_ploidy(g);
+
+int8_t *geno = malloc(64 * ns * p);               /* 64 variants at a time */
+for (int64_t st = 0; st < nv; st += 64) {
+    int64_t cnt = nv - st < 64 ? nv - st : 64;
+    gds_seq_read_geno_by_variant(g, st, cnt, geno, 64 * ns * p, GDS_SV_INT8,
+                                 GDS_SEQ_LAYOUT_VARIANT_MAJOR);
+    /* geno[(variant * ns + sample) * p + j]: allele index, -1 if missing */
+}
+gds_seq_close(g);
+```
+
+- **selection** — by index, mask, ID, or chromosome region
+  (`gds_seq_select_*`), combined with the current one (`GDS_SEQ_SEL_SET`,
+  `_INTERSECT`, `_UNION`); `gds_seq_push_selection`/`_pop_selection` save and
+  restore it.
+- **variables** — `gds_seq_read_sample_var`/`_variant_var` (numbers) and
+  `_sample_str`/`_variant_str` (strings) read `sample.id`, `position`,
+  `chromosome`, `allele`, `annotation/qual`, `sample.annotation/...`, and the
+  derived `$ref`, `$alt`, `$num_allele`, `$chrom_pos`, `$chrom_pos_allele`.
+- **genotypes** — `gds_seq_read_geno_by_variant` reads the allele indices of a
+  block of variants (`int8_t`, `int16_t` or `int32_t`),
+  `gds_seq_read_dosage_by_variant` the dosages of the reference allele or of
+  the others (`int8_t`, `float` or `double`; from the FORMAT field DS in a
+  file without genotypes), and `gds_seq_read_phase_by_variant` the phases, in
+  either layout (`[variant][sample]` or `[sample][variant]`).
+- **INFO and FORMAT** — `gds_seq_info_count`/`_format_count` give the number
+  of values of each variant, and `gds_seq_read_info`/`_format` (and `_str`)
+  read them, e.g. `"AC"` or `"DP"`.
+- **statistics** — `gds_seq_variant_stats` (reference allele frequency, MAF,
+  missing rate per variant) and `gds_seq_sample_missing`, as
+  `seqAlleleFreq()` and `seqMissing()` in SeqArray.
+
+`<corearray_seq.hpp>` is a header-only C++11 wrapper over this C API, the
+class `gds::SeqFile`; it can be used together with `<corearray_snp.hpp>`. See
+[`examples/seq_example.c`](examples/seq_example.c) and
+[`examples/seq_example.cpp`](examples/seq_example.cpp).
 
 ### C++ API (full engine)
 

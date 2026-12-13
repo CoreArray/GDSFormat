@@ -496,4 +496,31 @@ int64_t gds_seq_read_format_str(gds_seq_t *g, const char *name,
     })
 }
 
+/* ---- summary statistics ------------------------------------------------- */
+int gds_seq_variant_stats(gds_seq_t *g, double *ref_freq, double *maf,
+                          double *missing, int64_t n)
+{
+    GDS_TRY_INT({
+        SeqFile &f = seq_of(g);
+        const int64_t need = (int64_t)f.VariantSel().Count();
+        if (n < need)
+        {
+            throw ErrCoreArray("the outputs hold %lld values, but %lld are "
+                "needed", (long long)n, (long long)need);
+        }
+        if (ref_freq || maf || missing) f.VariantStats(ref_freq, maf, missing);
+        return 0;
+    })
+}
+
+int gds_seq_sample_missing(gds_seq_t *g, double *missing, int64_t n)
+{
+    GDS_TRY_INT({
+        SeqFile &f = seq_of(g);
+        CheckBuffer(missing, n, (int64_t)f.SampleSel().Count());
+        if (missing) f.SampleMissing(missing);
+        return 0;
+    })
+}
+
 } /* extern "C" */

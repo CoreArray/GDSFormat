@@ -247,6 +247,26 @@ int64_t gds_seq_read_format_str(gds_seq_t *g, const char *name,
                                 int64_t start, int64_t count, char *buf,
                                 int64_t bufsize, int32_t *lengths);
 
+/* ---- summary statistics ------------------------------------------------- */
+/* For each selected variant, over the selected samples: the frequency of
+ * the reference allele (`ref_freq`), the minor allele frequency
+ * min(f, 1 - f) (`maf`) and the missing rate (`missing`), as
+ * seqAlleleFreq(ref.allele=0) and seqMissing() in SeqArray. With genotypes,
+ * the frequency is among the alleles that are not missing, and the missing
+ * rate is the fraction of missing alleles. In a file of dosages (FORMAT DS,
+ * without genotypes), the frequency is 1 minus the mean of the DS values
+ * that are not missing times their number per sample, divided by the
+ * ploidy (2), and the missing rate is the fraction of missing DS values. NaN
+ * if there is no value. Any output may be NULL; each holds `n` >= the
+ * number of selected variants. Returns 0 / -1. */
+int gds_seq_variant_stats(gds_seq_t *g, double *ref_freq, double *maf,
+                          double *missing, int64_t n);
+/* For each selected sample, the missing rate over the selected variants, as
+ * seqMissing(per.variant=FALSE): the fraction of its alleles that are
+ * missing (in a file of dosages, of the variants where one of its DS values
+ * is missing). `n` >= the number of selected samples. Returns 0 / -1. */
+int gds_seq_sample_missing(gds_seq_t *g, double *missing, int64_t n);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

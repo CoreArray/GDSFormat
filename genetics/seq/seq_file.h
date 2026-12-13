@@ -123,6 +123,15 @@ public:
     void ReadField(Field &f, int64_t start, int64_t count, void *out,
         C_SVType sv);
 
+    /* For each selected variant, over the selected samples: the frequency
+     * of the reference allele, the minor allele frequency and the missing
+     * rate (any may be NULL), as seqAlleleFreq(ref.allele=0) and
+     * seqMissing() in SeqArray; from DS if the file has no genotypes. */
+    void VariantStats(double *ref_freq, double *maf, double *missing);
+    /* For each selected sample, the missing rate over the selected
+     * variants, as seqMissing(per.variant=FALSE). */
+    void SampleMissing(double *missing);
+
 private:
     int fPloidy;
     Selection fSampSel, fVarSel;
@@ -168,6 +177,12 @@ private:
     void ReadFormatRows(CdAbstractArray *a, C_Int64 row, C_Int64 nrow,
         void *out, C_SVType sv);
     std::vector<C_BOOL> fOnes;
+
+    /* Call f(i, ds, m) for each selected variant [start, start+count),
+     * i from 0, where ds[m][samples] are its m DS values of the selected
+     * samples. */
+    template<typename F>
+    void ScanDS(int64_t start, int64_t count, F f);
 
     /* The dosages from annotation/format/DS, in a file without genotypes. */
     template<typename TOUT>

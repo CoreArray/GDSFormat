@@ -974,4 +974,127 @@ void SeqFile::ReadDosageDS(int64_t start, int64_t count, TOUT *out, bool alt,
         });
 }
 
+
+
+// ---------------------------------------------------------------------------
+// Summary statistics
+
+template<typename F>
+void SeqFile::ScanDS(int64_t start, int64_t count, F f)
+{
+    if (!FindArray(Root(), "annotation/format/DS/data"))
+    {
+        throw ErrCoreArray("the file has no genotypes ('genotype/data') and "
+            "no dosages ('annotation/format/DS')");
+    }
+    Field fd = FormatField("DS");
+    const size_t ns = fSampSel.Count();
+    const C_Int64 max_rows = std::max<C_Int64>(1,
+        (C_Int64)(CHUNK_BYTES / (std::max<size_t>(ns, 1) * sizeof(double))));
+    std::vector<double> rows;   // [row][sample]
+    ForRuns(*fd.Index, start, count, max_rows,
+        [&](int64_t b, int64_t n, C_Int64 row, C_Int64 nrow) {
+            rows.resize((size_t)nrow * ns);
+            if (nrow > 0) ReadFormatRows(fd.Data, row, nrow, rows.data(),
+                svFloat64);
+            for (int64_t i = 0; i < n; i++)
+            {
+                C_Int64 off, m;
+                fd.Index->Get((size_t)fVarSel.Index((size_t)(start + b + i)),
+                    off, m);
+                f(b + i, rows.data() + (size_t)(off - row) * ns, m);
+            }
+        });
+}
+
+void SeqFile::VariantStats(double *ref_freq, double *maf, double *missing)
+{
+    const int64_t nv = (int64_t)fVarSel.Count();
+    const size_t ns = fSampSel.Count();
+    const double NaN = std::numeric_limits<double>::quiet_NaN();
+    // (with no sample, the values stay NaN)
+    for (int64_t i = 0; i < nv; i++)
+    {
+        if (ref_freq) ref_freq[i] = NaN;
+        if (maf) maf[i] = NaN;
+        if (missing) missing[i] = NaN;
+    }
+    if (nv <= 0) return;
+
+    // store a frequency and a missing rate
+    auto put = [&](int64_t i, double p, double miss) {
+        if (ref_freq) ref_freq[i] = p;
+        if (maf) maf[i] = (p > 0.5) ? 1 - p : p;
+        if (missing) missing[i] = miss;
+    };
+    if (FindArray(Root(), "genotype/data"))
+    {
+        // the alleles that are the reference allele, among those not missing
+        const size_t cells = ns * (size_t)fPloidy;
+        int64_t i = 0;
+        C_Int8 none;
+        ScanGeno(0, nv, &none, 0, true,
+            [&](const C_Int32 *a, C_Int8 *, C_Int32) {
+                size_t n0 = 0, nmiss = 0;
+                for (size_t c = 0; c < cells; c++)
+                {
+                    if (a[c] < 0) nmiss++;
+                    else if (a[c] == 0) n0++;
+                }
+                const size_t n = cells - nmiss;
+                put(i++, (n > 0) ? (double)n0 / n : NaN,
+                    (cells > 0) ? (double)nmiss / cells : NaN);
+            });
+    } else {
+        // from DS: 1 - (mean of the DS values not missing) x m / ploidy
+        ScanDS(0, nv, [&](int64_t i, const double *ds, C_Int64 m) {
+            const size_t n = (size_t)m * ns;
+            size_t num = 0;
+            double sum = 0;
+            for (size_t k = 0; k < n; k++)
+                if (std::isfinite(ds[k])) { sum += ds[k]; num++; }
+            put(i, (num > 0) ? 1 - sum * (double)m / ((double)num * fPloidy) :
+                NaN, (n > 0) ? (double)(n - num) / n : NaN);
+        });
+    }
+}
+
+void SeqFile::SampleMissing(double *missing)
+{
+    const int64_t nv = (int64_t)fVarSel.Count();
+    const size_t ns = fSampSel.Count();
+    std::vector<C_Int64> cnt(ns, 0);
+    double denom = (double)nv;
+    if (ns > 0 && nv > 0)
+    {
+        if (FindArray(Root(), "genotype/data"))
+        {
+            // the missing alleles of the sample
+            const size_t P = (size_t)fPloidy;
+            C_Int8 none;
+            ScanGeno(0, nv, &none, 0, true,
+                [&](const C_Int32 *a, C_Int8 *, C_Int32) {
+                    for (size_t s = 0; s < ns; s++, a += P)
+                        for (size_t j = 0; j < P; j++)
+                            if (a[j] < 0) cnt[s]++;
+                });
+            denom *= (double)P;
+        } else {
+            // the variants where a DS value of the sample is missing
+            ScanDS(0, nv, [&](int64_t, const double *ds, C_Int64 m) {
+                for (size_t s = 0; s < ns; s++)
+                {
+                    bool miss = false;
+                    for (C_Int64 j = 0; j < m && !miss; j++)
+                        miss = !std::isfinite(ds[(size_t)j * ns + s]);
+                    if (miss) cnt[s]++;
+                }
+            });
+        }
+    }
+    for (size_t s = 0; s < ns; s++)
+        missing[s] = (nv > 0) ? (double)cnt[s] / denom :
+            std::numeric_limits<double>::quiet_NaN();
+}
+
 } /* namespace CoreArrayGenetics */
