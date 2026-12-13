@@ -33,24 +33,49 @@ static void check_str(gds_seq_t *g, int sample, const char *name,
 /* What a block read returns. */
 enum { K_GENO, K_DOSAGE_REF, K_DOSAGE_ALT, K_PHASE };
 
-static int read_kind(gds_seq_t *g, int kind, int64_t st, int64_t cnt,
-                     void *out, int64_t n, gds_svtype_t sv,
+/* A block of variants, or of samples if `by_sample`. */
+static int read_kind(gds_seq_t *g, int kind, int by_sample, int64_t st,
+                     int64_t cnt, void *out, int64_t n, gds_svtype_t sv,
                      gds_seq_layout_t layout)
 {
     switch (kind)
     {
     case K_GENO:
-        return gds_seq_read_geno_by_variant(g, st, cnt, out, n, sv, layout);
+        return by_sample ?
+            gds_seq_read_geno_by_sample(g, st, cnt, out, n, sv, layout) :
+            gds_seq_read_geno_by_variant(g, st, cnt, out, n, sv, layout);
     case K_DOSAGE_REF:
-        return gds_seq_read_dosage_by_variant(g, st, cnt, out, n, sv,
-                                              GDS_SEQ_DOSAGE_REF, layout);
     case K_DOSAGE_ALT:
-        return gds_seq_read_dosage_by_variant(g, st, cnt, out, n, sv,
-                                              GDS_SEQ_DOSAGE_ALT, layout);
+        {
+            gds_seq_dosage_t a = (kind == K_DOSAGE_REF) ?
+                GDS_SEQ_DOSAGE_REF : GDS_SEQ_DOSAGE_ALT;
+            return by_sample ?
+                gds_seq_read_dosage_by_sample(g, st, cnt, out, n, sv, a,
+                                              layout) :
+                gds_seq_read_dosage_by_variant(g, st, cnt, out, n, sv, a,
+                                               layout);
+        }
     default:
-        return gds_seq_read_phase_by_variant(g, st, cnt, (int8_t *)out, n,
-                                             layout);
+        return by_sample ?
+            gds_seq_read_phase_by_sample(g, st, cnt, (int8_t *)out, n,
+                                         layout) :
+            gds_seq_read_phase_by_variant(g, st, cnt, (int8_t *)out, n,
+                                          layout);
     }
+}
+
+/* The position in a block of the value (variant v, sample s, e): a block
+ * of `cnt` variants from `st` (or of samples if `by_sample`), of `nv`
+ * variants and `ns` samples in all, laid out as `layout`. */
+static int64_t block_pos(int by_sample, gds_seq_layout_t layout, int64_t st,
+                         int64_t cnt, int64_t nv, int64_t ns, int64_t v,
+                         int64_t s, int64_t elem, int64_t e)
+{
+    /* the variant and sample in the block, and their numbers */
+    const int64_t vb = by_sample ? v : v - st, sb = by_sample ? s - st : s;
+    const int64_t nvb = by_sample ? nv : cnt, nsb = by_sample ? cnt : ns;
+    return (layout == GDS_SEQ_LAYOUT_VARIANT_MAJOR) ?
+        (vb * nsb + sb) * elem + e : (sb * nvb + vb) * elem + e;
 }
 
 /* Value k of `out` as an integer: -1 for NaN, and -999 for a float that is
@@ -81,80 +106,109 @@ static size_t sv_size(gds_svtype_t sv)
     }
 }
 
-/* Read the values `kind` in blocks of `blk` variants as `sv` in `layout`,
- * from the last block if `reverse`, and compare them with the reference
- * ref[variant][sample][elem]. */
+/* Read the values `kind` in blocks of `blk` variants (or samples if
+ * `by_sample`) as `sv` in `layout`, from the last block if `reverse`, and
+ * compare them with the reference ref[variant][sample][elem]. */
 static void check_blocks(gds_seq_t *g, int kind, const int32_t *ref,
                          int64_t elem, int64_t blk, gds_svtype_t sv,
-                         gds_seq_layout_t layout, int reverse)
+                         gds_seq_layout_t layout, int reverse, int by_sample)
 {
     const int64_t ns = gds_seq_num_sample(g, 1), nv = gds_seq_num_variant(g, 1);
-    const int64_t n_blk = (nv + blk - 1) / blk, n = blk * ns * elem;
+    const int64_t n_all = by_sample ? ns : nv, n_other = by_sample ? nv : ns;
+    const int64_t n_blk = (n_all + blk - 1) / blk, n = blk * n_other * elem;
     void *out = malloc(sv_size(sv) * (size_t)(n + 1));
     int64_t b, bad = 0;
     for (b = 0; b < n_blk; b++)
     {
         int64_t st = (reverse ? n_blk - 1 - b : b) * blk;
-        int64_t cnt = (nv - st < blk) ? nv - st : blk, i, s, e;
-        CHECK(read_kind(g, kind, st, cnt, out, n, sv, layout) == 0);
-        for (i = 0; i < cnt; i++)
-            for (s = 0; s < ns; s++)
+        int64_t cnt = (n_all - st < blk) ? n_all - st : blk, i, j, e;
+        CHECK(read_kind(g, kind, by_sample, st, cnt, out, n, sv, layout) == 0);
+        for (i = st; i < st + cnt; i++)
+            for (j = 0; j < n_other; j++)
+            {
+                const int64_t v = by_sample ? j : i, s = by_sample ? i : j;
                 for (e = 0; e < elem; e++)
                 {
-                    int64_t k = (layout == GDS_SEQ_LAYOUT_VARIANT_MAJOR) ?
-                        (i * ns + s) * elem + e : (s * cnt + i) * elem + e;
-                    if (value_at(out, sv, k) != ref[((st + i) * ns + s) * elem + e])
+                    int64_t k = block_pos(by_sample, layout, st, cnt, nv, ns,
+                                          v, s, elem, e);
+                    if (value_at(out, sv, k) != ref[(v * ns + s) * elem + e])
                         bad++;
                 }
+            }
     }
     if (bad)
         printf("  %lld wrong values (kind=%d, blk=%lld, sv=%d, layout=%d, "
-               "reverse=%d)\n", (long long)bad, kind, (long long)blk, (int)sv,
-               (int)layout, reverse);
+               "reverse=%d, by_sample=%d)\n", (long long)bad, kind,
+               (long long)blk, (int)sv, (int)layout, reverse, by_sample);
     CHECK(bad == 0);
     free(out);
 }
 
-/* All the block sizes, layouts and directions (but single variants only
- * forward: a read before the last one restarts the decompression of a
- * compressed block, which is slow). */
+/* All the block sizes, layouts and directions, by variant and also by
+ * sample if `by_sample` (but single variants only forward: a read before
+ * the last one restarts the decompression of a compressed block, which is
+ * slow). */
 static void check_all_blocks(gds_seq_t *g, int kind, const int32_t *ref,
-                             int64_t elem, gds_svtype_t sv)
+                             int64_t elem, gds_svtype_t sv, int by_sample)
 {
     static const int64_t blks[] = { 1, 7, 64, 100000 };
-    int b, rev, lay;
-    for (b = 0; b < 4; b++)
-        for (rev = 0; rev < (blks[b] > 1 ? 2 : 1); rev++)
-            for (lay = 0; lay < 2; lay++)
-                check_blocks(g, kind, ref, elem, blks[b], sv,
-                             (gds_seq_layout_t)lay, rev);
+    int b, rev, lay, bs;
+    for (bs = 0; bs <= by_sample; bs++)
+        for (b = 0; b < 4; b++)
+            for (rev = 0; rev < (blks[b] > 1 || bs ? 2 : 1); rev++)
+                for (lay = 0; lay < 2; lay++)
+                    check_blocks(g, kind, ref, elem, blks[b], sv,
+                                 (gds_seq_layout_t)lay, rev, bs);
 }
 
 static int32_t *gread_i32(const char *name, int64_t *n)
 { return (int32_t *)gread(name, GDS_SV_INT32, sizeof(int32_t), n); }
 
+/* 1 if the file of `g` has the node `path`, e.g. genotype/~data. */
+static int has_node(gds_seq_t *g, const char *path)
+{
+    return gds_node_by_path(gds_root(gds_seq_file(g)), path) != NULL;
+}
+
+/* Without the data stored by sample, reading `kind` by sample fails. */
+static void check_no_by_sample(gds_seq_t *g, int kind)
+{
+    const int64_t n = gds_seq_num_variant(g, 1) * gds_seq_ploidy(g) + 1;
+    double *buf = (double *)malloc(sizeof(double) * (size_t)n);
+    CHECK(read_kind(g, kind, 1, 0, 1, buf, n,
+                    kind == K_GENO ? GDS_SV_INT32 :
+                    kind == K_PHASE ? GDS_SV_INT8 : GDS_SV_FLOAT64,
+                    GDS_SEQ_LAYOUT_SAMPLE_MAJOR) == -1);
+    CHECK(strstr(gds_last_error(), "seqOptimize") != NULL);
+    free(buf);
+}
+
 /* Dosages from DS read in blocks of `blk` variants as `sv` (float or
  * double) in `layout`, against ref[variant][sample]. */
 static void check_ds_blocks(gds_seq_t *g, gds_seq_dosage_t allele,
                             const double *ref, int64_t blk, gds_svtype_t sv,
-                            gds_seq_layout_t layout, int reverse)
+                            gds_seq_layout_t layout, int reverse,
+                            int by_sample)
 {
     const int64_t ns = gds_seq_num_sample(g, 1), nv = gds_seq_num_variant(g, 1);
-    const int64_t n_blk = (nv + blk - 1) / blk, n = blk * ns;
+    const int64_t n_all = by_sample ? ns : nv, n_other = by_sample ? nv : ns;
+    const int64_t n_blk = (n_all + blk - 1) / blk, n = blk * n_other;
     void *out = malloc(sizeof(double) * (size_t)(n + 1));
     int64_t b, bad = 0;
     for (b = 0; b < n_blk; b++)
     {
         int64_t st = (reverse ? n_blk - 1 - b : b) * blk;
-        int64_t cnt = (nv - st < blk) ? nv - st : blk, i, s;
-        CHECK_OK(gds_seq_read_dosage_by_variant(g, st, cnt, out, n, sv, allele,
-                                                layout));
-        for (i = 0; i < cnt; i++)
-            for (s = 0; s < ns; s++)
+        int64_t cnt = (n_all - st < blk) ? n_all - st : blk, i, j;
+        CHECK_OK(read_kind(g, allele == GDS_SEQ_DOSAGE_REF ? K_DOSAGE_REF :
+                           K_DOSAGE_ALT, by_sample, st, cnt, out, n, sv,
+                           layout));
+        for (i = st; i < st + cnt; i++)
+            for (j = 0; j < n_other; j++)
             {
-                int64_t k = (layout == GDS_SEQ_LAYOUT_VARIANT_MAJOR) ?
-                    i * ns + s : s * cnt + i;
-                double r = ref[(st + i) * ns + s];
+                const int64_t v = by_sample ? j : i, s = by_sample ? i : j;
+                int64_t k = block_pos(by_sample, layout, st, cnt, nv, ns, v,
+                                      s, 1, 0);
+                double r = ref[v * ns + s];
                 if (sv == GDS_SV_FLOAT32)
                 {
                     if (!same_double(((float *)out)[k], (double)(float)r)) bad++;
@@ -163,8 +217,8 @@ static void check_ds_blocks(gds_seq_t *g, gds_seq_dosage_t allele,
     }
     if (bad)
         printf("  %lld wrong dosages (allele=%d, blk=%lld, sv=%d, layout=%d, "
-               "reverse=%d)\n", (long long)bad, (int)allele, (long long)blk,
-               (int)sv, (int)layout, reverse);
+               "reverse=%d, by_sample=%d)\n", (long long)bad, (int)allele,
+               (long long)blk, (int)sv, (int)layout, reverse, by_sample);
     CHECK(bad == 0);
     free(out);
 }
@@ -173,21 +227,26 @@ static void check_ds_blocks(gds_seq_t *g, gds_seq_dosage_t allele,
 static void check_geno(gds_seq_t *g, int64_t ploidy)
 {
     const int64_t ns = gds_seq_num_sample(g, 1), nv = gds_seq_num_variant(g, 1);
+    const int gt = has_node(g, "genotype/~data"), pt = has_node(g, "phase/~data");
     int64_t n, i;
     int32_t *ref, max_allele = 0;
+    int bs;
 
     /* genotypes: as int32 in all blocks; as int16 and int8 at once */
     ref = gread_i32("geno", &n);
     CHECK(n == nv * ns * ploidy);
     for (i = 0; i < n; i++) if (ref[i] > max_allele) max_allele = ref[i];
-    check_all_blocks(g, K_GENO, ref, ploidy, GDS_SV_INT32);
-    check_blocks(g, K_GENO, ref, ploidy, 100000, GDS_SV_INT16,
-                 GDS_SEQ_LAYOUT_VARIANT_MAJOR, 0);
-    check_blocks(g, K_GENO, ref, ploidy, 100000, GDS_SV_INT16,
-                 GDS_SEQ_LAYOUT_SAMPLE_MAJOR, 0);
-    if (max_allele <= 127)
-        check_blocks(g, K_GENO, ref, ploidy, 64, GDS_SV_INT8,
-                     GDS_SEQ_LAYOUT_SAMPLE_MAJOR, 0);
+    check_all_blocks(g, K_GENO, ref, ploidy, GDS_SV_INT32, gt);
+    for (bs = 0; bs <= gt; bs++)
+    {
+        check_blocks(g, K_GENO, ref, ploidy, 100000, GDS_SV_INT16,
+                     GDS_SEQ_LAYOUT_VARIANT_MAJOR, 0, bs);
+        check_blocks(g, K_GENO, ref, ploidy, 100000, GDS_SV_INT16,
+                     GDS_SEQ_LAYOUT_SAMPLE_MAJOR, 0, bs);
+        if (max_allele <= 127)
+            check_blocks(g, K_GENO, ref, ploidy, 64, GDS_SV_INT8,
+                         GDS_SEQ_LAYOUT_SAMPLE_MAJOR, 0, bs);
+    }
     free(ref);
 
     /* dosages: as int8 in all blocks; as float and double at once */
@@ -199,11 +258,14 @@ static void check_geno(gds_seq_t *g, int64_t ploidy)
         {
             ref = gread_i32(names[k], &n);
             CHECK(n == nv * ns);
-            check_all_blocks(g, kinds[k], ref, 1, GDS_SV_INT8);
-            check_blocks(g, kinds[k], ref, 1, 100000, GDS_SV_FLOAT32,
-                         GDS_SEQ_LAYOUT_SAMPLE_MAJOR, 0);
-            check_blocks(g, kinds[k], ref, 1, 64, GDS_SV_FLOAT64,
-                         GDS_SEQ_LAYOUT_VARIANT_MAJOR, 1);
+            check_all_blocks(g, kinds[k], ref, 1, GDS_SV_INT8, gt);
+            for (bs = 0; bs <= gt; bs++)
+            {
+                check_blocks(g, kinds[k], ref, 1, 100000, GDS_SV_FLOAT32,
+                             GDS_SEQ_LAYOUT_SAMPLE_MAJOR, 0, bs);
+                check_blocks(g, kinds[k], ref, 1, 64, GDS_SV_FLOAT64,
+                             GDS_SEQ_LAYOUT_VARIANT_MAJOR, 1, bs);
+            }
             free(ref);
         }
     }
@@ -211,8 +273,16 @@ static void check_geno(gds_seq_t *g, int64_t ploidy)
     /* phases */
     ref = gread_i32("phase", &n);
     CHECK(n == nv * ns * (ploidy - 1));
-    check_all_blocks(g, K_PHASE, ref, ploidy - 1, GDS_SV_INT8);
+    check_all_blocks(g, K_PHASE, ref, ploidy - 1, GDS_SV_INT8, pt);
     free(ref);
+
+    /* without the data stored by sample, reading by sample fails */
+    if (!gt)
+    {
+        check_no_by_sample(g, K_GENO);
+        check_no_by_sample(g, K_DOSAGE_REF);
+    }
+    if (!pt) check_no_by_sample(g, K_PHASE);
 }
 
 /* Dosages from DS, in a file without genotypes. */
@@ -220,22 +290,26 @@ static void check_ds(gds_seq_t *g)
 {
     const int64_t ns = gds_seq_num_sample(g, 1), nv = gds_seq_num_variant(g, 1);
     static const int64_t blks[] = { 1, 7, 100000 };
+    const int dt = has_node(g, "annotation/format/DS/~data");
     int64_t n;
-    int k, b, lay;
+    int k, b, lay, bs;
     int8_t buf[64];
+    if (!dt) check_no_by_sample(g, K_DOSAGE_ALT);
     for (k = 0; k < 2; k++)
     {
         double *ref = gread_f64(k ? "ds.alt" : "ds.ref", &n);
         CHECK(n == nv * ns);
-        for (b = 0; b < 3; b++)
-            for (lay = 0; lay < 2; lay++)
-            {
-                check_ds_blocks(g, (gds_seq_dosage_t)k, ref, blks[b],
-                                GDS_SV_FLOAT64, (gds_seq_layout_t)lay, 0);
-                check_ds_blocks(g, (gds_seq_dosage_t)k, ref, blks[b],
-                                GDS_SV_FLOAT32, (gds_seq_layout_t)lay,
-                                blks[b] > 1);
-            }
+        for (bs = 0; bs <= dt; bs++)
+            for (b = 0; b < 3; b++)
+                for (lay = 0; lay < 2; lay++)
+                {
+                    check_ds_blocks(g, (gds_seq_dosage_t)k, ref, blks[b],
+                                    GDS_SV_FLOAT64, (gds_seq_layout_t)lay, 0,
+                                    bs);
+                    check_ds_blocks(g, (gds_seq_dosage_t)k, ref, blks[b],
+                                    GDS_SV_FLOAT32, (gds_seq_layout_t)lay,
+                                    blks[b] > 1, bs);
+                }
         free(ref);
     }
     /* no genotypes, phases, or dosages as integers */
@@ -246,6 +320,10 @@ static void check_ds(gds_seq_t *g)
           GDS_SEQ_LAYOUT_VARIANT_MAJOR) == -1);
     CHECK(gds_seq_read_dosage_by_variant(g, 0, 1, buf, 64, GDS_SV_INT8,
           GDS_SEQ_DOSAGE_REF, GDS_SEQ_LAYOUT_VARIANT_MAJOR) == -1);
+    CHECK(gds_seq_read_geno_by_sample(g, 0, 1, buf, 64, GDS_SV_INT8,
+          GDS_SEQ_LAYOUT_SAMPLE_MAJOR) == -1);
+    CHECK(gds_seq_read_dosage_by_sample(g, 0, 1, buf, 64, GDS_SV_INT8,
+          GDS_SEQ_DOSAGE_REF, GDS_SEQ_LAYOUT_SAMPLE_MAJOR) == -1);
 }
 
 /* An INFO (or FORMAT) field `name` against the reference values: the
@@ -486,6 +564,54 @@ static void test_selection(const char *fn, const char *name, int sub)
     CHECK_OK(gds_seq_close(g));
 }
 
+/* With the current selection, the values read by sample are those read by
+ * variant: genotypes, phases and dosages, or dosages from DS (those that the
+ * file stores by sample). */
+static void check_by_sample_agrees(gds_seq_t *g)
+{
+    const int64_t ns = gds_seq_num_sample(g, 1), nv = gds_seq_num_variant(g, 1);
+    const int64_t P = gds_seq_ploidy(g), n = ns * nv * P;
+    gds_node_t *root = gds_root(gds_seq_file(g));
+    const int geno = gds_node_by_path(root, "genotype/~data") != NULL;
+    const int phase = gds_node_by_path(root, "phase/~data") != NULL;
+    const int ds = geno ||
+        gds_node_by_path(root, "annotation/format/DS/~data") != NULL;
+    int32_t *a = (int32_t *)malloc(sizeof(int32_t) * (size_t)(n + 1));
+    int32_t *b = (int32_t *)malloc(sizeof(int32_t) * (size_t)(n + 1));
+    double *da = (double *)malloc(sizeof(double) * (size_t)(n + 1));
+    double *db = (double *)malloc(sizeof(double) * (size_t)(n + 1));
+    int64_t i, bad = 0;
+    if (geno)
+    {
+        CHECK_OK(read_kind(g, K_GENO, 0, 0, nv, a, n, GDS_SV_INT32,
+                           GDS_SEQ_LAYOUT_VARIANT_MAJOR));
+        CHECK_OK(read_kind(g, K_GENO, 1, 0, ns, b, n, GDS_SV_INT32,
+                           GDS_SEQ_LAYOUT_VARIANT_MAJOR));
+        for (i = 0; i < n; i++) if (a[i] != b[i]) bad++;
+    }
+    if (phase)
+    {
+        int8_t *pa = (int8_t *)a, *pb = (int8_t *)b;
+        const int64_t m = ns * nv * (P - 1);
+        CHECK_OK(read_kind(g, K_PHASE, 0, 0, nv, pa, m, GDS_SV_INT8,
+                           GDS_SEQ_LAYOUT_SAMPLE_MAJOR));
+        CHECK_OK(read_kind(g, K_PHASE, 1, 0, ns, pb, m, GDS_SV_INT8,
+                           GDS_SEQ_LAYOUT_SAMPLE_MAJOR));
+        for (i = 0; i < m; i++) if (pa[i] != pb[i]) bad++;
+    }
+    if (ds)
+    {
+        CHECK_OK(read_kind(g, K_DOSAGE_ALT, 0, 0, nv, da, ns * nv,
+                           GDS_SV_FLOAT64, GDS_SEQ_LAYOUT_VARIANT_MAJOR));
+        CHECK_OK(read_kind(g, K_DOSAGE_ALT, 1, 0, ns, db, ns * nv,
+                           GDS_SV_FLOAT64, GDS_SEQ_LAYOUT_VARIANT_MAJOR));
+        for (i = 0; i < ns * nv; i++) if (!same_double(da[i], db[i])) bad++;
+    }
+    if (bad) printf("  %lld values differ by sample\n", (long long)bad);
+    CHECK(bad == 0);
+    free(a); free(b); free(da); free(db);
+}
+
 /* Selection by region and by ID, among all samples and variants. */
 static void test_select(const char *fn, const char *name)
 {
@@ -513,6 +639,19 @@ static void test_select(const char *fn, const char *name)
         CHECK(gds_seq_num_variant(g, 1) == n);
         CHECK_OK(gds_seq_get_variant_mask(g, mask, nv_all));
         check_mask(mask, nv_all, k, n);
+
+        /* reading by sample in the region (whose first variant is not the
+         * first one in the file), and every other sample from the second */
+        {
+            int64_t *idx = (int64_t *)malloc(sizeof(int64_t) * (size_t)ns_all);
+            int64_t i, m2 = 0;
+            for (i = 1; i < ns_all; i += 2) idx[m2++] = i;
+            CHECK_OK(gds_seq_select_sample_index(g, idx, m2, GDS_SEQ_SEL_SET));
+            check_by_sample_agrees(g);
+            free(idx);
+        }
+        CHECK_OK(gds_seq_select_all(g));
+        CHECK_OK(gds_seq_select_chrom(g, chrom, from, to, GDS_SEQ_SEL_SET));
 
         /* intersect and union with a selection by index: the first and the
          * last variants of the region, and variant 0 if it is not in it */
@@ -741,7 +880,8 @@ static void test_from_file(const char *fn, const char *hapmap)
 
 int main(int argc, char *argv[])
 {
-    char ceu[4096], hapmap[4096], small[4096], dosage[4096], snporder[4096];
+    char ceu[4096], hapmap[4096], small[4096], small_t[4096], dosage[4096];
+    char dosage_t[4096], snporder[4096];
     int sub;
     if (argc != 3)
     {
@@ -751,7 +891,9 @@ int main(int argc, char *argv[])
     strcpy(ceu, join(argv[1], "CEU_Exon.gds"));
     strcpy(hapmap, join(argv[1], "hapmap_geno.gds"));
     strcpy(small, join(argv[2], "seq_small.gds"));
+    strcpy(small_t, join(argv[2], "seq_small_bysample.gds"));
     strcpy(dosage, join(argv[2], "seq_dosage.gds"));
+    strcpy(dosage_t, join(argv[2], "seq_dosage_bysample.gds"));
     strcpy(snporder, join(argv[2], "snp_snporder.gds"));
 
     golden = gds_open(join(argv[2], "seq_golden.gds"), GDS_READ);
@@ -762,11 +904,15 @@ int main(int argc, char *argv[])
     {
         test_selection(ceu, "ceu", sub);
         test_selection(small, "small", sub);
+        test_selection(small_t, "small", sub);   /* with genotype/~data */
         test_selection(dosage, "dosage", sub);
+        test_selection(dosage_t, "dosage", sub);   /* with DS/~data */
     }
     test_select(ceu, "ceu");
     test_select(small, "small");
+    test_select(small_t, "small");
     test_select(dosage, "dosage");
+    test_select(dosage_t, "dosage");
     test_errors(ceu, small, hapmap, snporder);
     test_from_file(ceu, hapmap);
 

@@ -94,6 +94,21 @@ int main(int argc, char *argv[])
         CHECK(same);
         CHECK((int64_t)f.phase_by_variant().size() == nv * 4);
 
+        // by sample: the same values
+        std::vector<int8_t> gs = f.geno_by_sample();   // [sample][variant][ploidy]
+        CHECK(gs == t);
+        CHECK(f.geno_by_sample(1, 2, gds::Layout::VariantMajor).size() ==
+            (size_t)(nv * 2 * 2));
+        std::vector<double> ds2 = f.dosage_by_sample(0, -1, gds::Dosage::Ref,
+            gds::Layout::VariantMajor);
+        same = ds2.size() == dr.size();
+        for (size_t i = 0; i < dr.size() && same; i++)
+            same = (std::isnan(dr[i]) && std::isnan(ds2[i])) || dr[i] == ds2[i];
+        CHECK(same);
+        std::vector<int8_t> ph = f.phase_by_variant(0, -1,
+            gds::Layout::SampleMajor);
+        CHECK(f.phase_by_sample() == ph);
+
         // INFO and FORMAT fields
         gds::FieldValues<int32_t> ac = f.info<int32_t>("AC");
         CHECK((int64_t)ac.count.size() == nv && (int64_t)ac.values.size() == nv);
@@ -169,6 +184,16 @@ int main(int argc, char *argv[])
         f.pop_selection();
     } catch (gds::Error &) {
         thrown = true;
+    }
+    CHECK(thrown);
+
+    // reading by sample needs genotype/~data
+    thrown = false;
+    try {
+        gds::SeqFile f(data + "/seq_small.gds");
+        f.geno_by_sample(0, 1);
+    } catch (gds::Error &e) {
+        thrown = std::string(e.what()).find("seqOptimize") != std::string::npos;
     }
     CHECK(thrown);
 

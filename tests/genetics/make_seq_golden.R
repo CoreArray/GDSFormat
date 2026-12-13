@@ -15,9 +15,14 @@
 #                    and a variable number of values, flags and strings, and
 #                    FORMAT fields with one, two (HQ) and a variable number
 #                    of entries, floats and strings (FT); LZMA_RA
+#   seq_small_bysample.gds  seq_small.gds with the genotypes and phases also
+#                    stored by sample (genotype/~data, phase/~data), as
+#                    seqOptimize(target="by.sample") writes them
 #   seq_dosage.gds   imputed dosages without genotypes: the FORMAT field DS
 #                    (one value per alternative allele, some missing) of 30
 #                    samples and 60 variants
+#   seq_dosage_bysample.gds  seq_dosage.gds with DS also stored by sample
+#                    (annotation/format/DS/~data)
 #   seq_golden.gds   one folder of reference values per test file (see
 #                    golden() below), also for examples/data/CEU_Exon.gds;
 #                    all indices are 0-based, missing genotypes and dosages
@@ -183,6 +188,10 @@ seqVCF2GDS(vcf_fn, small_fn, storage.option="LZMA_RA", parallel=FALSE,
     verbose=FALSE)
 unlink(vcf_fn)
 
+small_t_fn <- file.path(outdir, "seq_small_bysample.gds")
+stopifnot(file.copy(small_fn, small_t_fn, overwrite=TRUE))
+seqOptimize(small_t_fn, target="by.sample", format.var=FALSE, verbose=FALSE)
+
 
 #######################################################################
 # seq_dosage.gds
@@ -230,6 +239,15 @@ unlink(dosage_fn, force=TRUE)
 suppressMessages(seqVCF2GDS(vcf_fn, dosage_fn, storage.option="LZMA_RA",
     parallel=FALSE, verbose=FALSE))
 unlink(vcf_fn)
+
+# (seqOptimize(target="by.sample") stops at the missing genotype/data, so
+# the transposition that it does is called directly)
+dosage_t_fn <- file.path(outdir, "seq_dosage_bysample.gds")
+stopifnot(file.copy(dosage_fn, dosage_t_fn, overwrite=TRUE))
+f <- seqOpen(dosage_t_fn, readonly=FALSE)
+SeqArray:::.Transpose(f, "annotation/format/DS/data", "~")
+seqClose(f)
+cleanup.gds(dosage_t_fn, verbose=FALSE)
 
 
 #######################################################################
