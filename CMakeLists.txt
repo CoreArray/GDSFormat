@@ -200,9 +200,23 @@ if(COREARRAY_LIBRARY_TYPE STREQUAL "STATIC_LIBRARY")
     endif()
     string(STRIP "${COREARRAY_PC_LIBS_PRIVATE}" COREARRAY_PC_LIBS_PRIVATE)
 endif()
+# The directories, relative to the prefix unless they are absolute.
+foreach(dir LIBDIR INCLUDEDIR)
+    if(IS_ABSOLUTE "${CMAKE_INSTALL_${dir}}")
+        set(COREARRAY_PC_${dir} "${CMAKE_INSTALL_${dir}}")
+    else()
+        set(COREARRAY_PC_${dir} "\${prefix}/${CMAKE_INSTALL_${dir}}")
+    endif()
+endforeach()
+# The prefix is written when the file is installed, so that it is the one of
+# `cmake --install --prefix <dir>` (with DESTDIR, it stays the prefix).
+set(COREARRAY_PC_PREFIX "@CMAKE_INSTALL_PREFIX@")
 configure_file(
     ${CMAKE_CURRENT_SOURCE_DIR}/cmake/corearray.pc.in
-    ${CMAKE_CURRENT_BINARY_DIR}/corearray.pc @ONLY)
+    ${CMAKE_CURRENT_BINARY_DIR}/corearray.pc.install @ONLY)
+install(CODE "configure_file(
+    \"${CMAKE_CURRENT_BINARY_DIR}/corearray.pc.install\"
+    \"${CMAKE_CURRENT_BINARY_DIR}/corearray.pc\" @ONLY)")
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/corearray.pc
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
 
