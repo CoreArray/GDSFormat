@@ -31,7 +31,7 @@ static const char *golden_dir = "";  /* the folder of the current test file */
 
 static gds_node_t *gnode(const char *name)
 {
-    char p[256];
+    char p[512];
     gds_node_t *n;
     snprintf(p, sizeof p, "%s/%s", golden_dir, name);
     n = gds_node_by_path(gds_root(golden), p);
