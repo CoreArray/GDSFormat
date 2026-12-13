@@ -13,7 +13,8 @@
  *                      reference allele) in 2-bit layers, one or more per
  *                      variant (genotype/@data gives the number)
  *   phase/data         optional, 1 if the alleles of a sample are phased
- *   annotation/        id, qual, filter, info/ and format/ (VCF fields)
+ *   annotation/        id, qual, filter, and the INFO (info/) and FORMAT
+ *                      (format/) fields of VCF
  *   sample.annotation/ optional, per-sample annotation
  *
  * SNP GDS files (the format of SNPRelate) are not SeqArray files: read them
@@ -137,7 +138,15 @@ int gds_seq_pop_selection(gds_seq_t *g);
  * "annotation/id", "annotation/qual"). `name` is a path from the root; the
  * node must be a 1-D array with one element per sample (or variant).
  * Numbers are converted to `out_svtype` as gds_read_data() does; `n` is the
- * number of elements `buf` can hold. Returns 0 / -1. */
+ * number of elements `buf` can hold. Returns 0 / -1.
+ *
+ * For variants, `name` can also be a variable derived from "allele",
+ * "chromosome" and "position", as in seqGetData() of SeqArray:
+ *   "$ref"              the reference allele (strings)
+ *   "$alt"              the other alleles, "ALT1,ALT2,..." (strings)
+ *   "$num_allele"       the number of alleles (numbers)
+ *   "$chrom_pos"        "chromosome:position" (strings)
+ *   "$chrom_pos_allele" "chromosome:position_REF_ALT1_..." (strings) */
 int gds_seq_read_sample_var(gds_seq_t *g, const char *name, int64_t start,
                             int64_t count, void *buf, int64_t n,
                             gds_svtype_t out_svtype);
@@ -172,7 +181,12 @@ int gds_seq_read_geno_by_variant(gds_seq_t *g, int64_t start, int64_t count,
  * a sample that are the reference allele (or, for GDS_SEQ_DOSAGE_ALT, any
  * other allele), as $dosage (or $dosage_alt) in SeqArray. Missing if any
  * allele of the sample is missing: -1 as GDS_SV_INT8 (int8_t), NaN as
- * GDS_SV_FLOAT32 or GDS_SV_FLOAT64 (float, double). */
+ * GDS_SV_FLOAT32 or GDS_SV_FLOAT64 (float, double).
+ * In a file without genotypes, e.g. of imputed dosages, they come from the
+ * FORMAT field DS (the dosages of the alternative alleles): the dosage of
+ * the other alleles is the sum of the DS values of the sample, and that of
+ * the reference allele is the ploidy (2) minus this sum; NaN if a DS value
+ * is missing. They are read as GDS_SV_FLOAT32 or GDS_SV_FLOAT64 only. */
 int gds_seq_read_dosage_by_variant(gds_seq_t *g, int64_t start,
                                    int64_t count, void *out, int64_t n,
                                    gds_svtype_t out_svtype,
@@ -184,6 +198,54 @@ int gds_seq_read_dosage_by_variant(gds_seq_t *g, int64_t start,
 int gds_seq_read_phase_by_variant(gds_seq_t *g, int64_t start, int64_t count,
                                   int8_t *out, int64_t n,
                                   gds_seq_layout_t layout);
+
+/* ---- INFO and FORMAT fields -------------------------------------------- */
+/* `name` is the ID of a field, e.g. "DP" for annotation/info/DP (or
+ * annotation/format/DP); a path that starts with "annotation/" is used as
+ * it is. Each function reads the selected variants [start, start+count).
+ *
+ * An INFO field has a number of values per variant: one, a fixed number
+ * (VCF Number=2, ...), or a variable number (Number=A, R, G or ., with the
+ * index annotation/info/@NAME), which can be 0. The values of the variants
+ * are concatenated.
+ *
+ * A FORMAT field has a number of entries per variant: usually one, or a
+ * variable number (Number=A, R, ..., with the index
+ * annotation/format/NAME/@data). Each entry has one value per selected
+ * sample: the values of a variant are [entry][sample], and those of the
+ * variants are concatenated.
+ *
+ * Missing values are as SeqArray stores them: NA of R for integers
+ * (INT32_MIN: read them as GDS_SV_INT32 or a wider type), NaN for floats,
+ * and empty strings. A flag (Number=0) is 0 or 1. */
+
+/* The number of values (INFO) or of entries (FORMAT) of each variant in
+ * `per_variant`, which holds `count` (or is NULL). Returns their sum, or -1
+ * on error. */
+int64_t gds_seq_info_count(gds_seq_t *g, const char *name, int64_t start,
+                           int64_t count, int32_t *per_variant);
+int64_t gds_seq_format_count(gds_seq_t *g, const char *name, int64_t start,
+                             int64_t count, int32_t *per_variant);
+/* The values as numbers, converted to `out_svtype` as gds_read_data()
+ * does. `buf` holds `n` values: at least the sum from gds_seq_info_count()
+ * (for FORMAT, the sum from gds_seq_format_count() times the selected
+ * samples). Returns 0 / -1. */
+int gds_seq_read_info(gds_seq_t *g, const char *name, int64_t start,
+                      int64_t count, void *buf, int64_t n,
+                      gds_svtype_t out_svtype);
+int gds_seq_read_format(gds_seq_t *g, const char *name, int64_t start,
+                        int64_t count, void *buf, int64_t n,
+                        gds_svtype_t out_svtype);
+/* The values as strings (numbers as decimal text), returned as
+ * gds_read_str() does: packed bytes in `buf`, and in `lengths` the byte
+ * length of each value (it holds as many as the values). Returns the total
+ * number of bytes, or -1 on error. */
+int64_t gds_seq_read_info_str(gds_seq_t *g, const char *name, int64_t start,
+                              int64_t count, char *buf, int64_t bufsize,
+                              int32_t *lengths);
+int64_t gds_seq_read_format_str(gds_seq_t *g, const char *name,
+                                int64_t start, int64_t count, char *buf,
+                                int64_t bufsize, int32_t *lengths);
 
 #ifdef __cplusplus
 } /* extern "C" */

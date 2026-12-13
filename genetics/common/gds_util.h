@@ -88,6 +88,9 @@ int64_t PackStrings(const std::vector<UTF8String> &s, char *buf,
  * if need > 0. */
 void CheckBuffer(const void *out, int64_t n, int64_t need);
 
+/* Throws unless `out_svtype` is a gds_svtype_t number type. */
+void CheckNumberType(int out_svtype);
+
 /* The functions behind gds_*_read_*_var() and gds_*_read_*_str(): read the
  * selected elements [start, start+count) of the 1-D variable `a`, whose
  * elements correspond to those of `sel` (`what` names them in messages),

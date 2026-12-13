@@ -11,6 +11,8 @@
  */
 #include "seq_file.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <limits>
 #include <string>
@@ -93,6 +95,21 @@ struct DosageEmit
     }
 };
 
+/* The size of a value of type `sv` in memory. */
+size_t SVSize(C_SVType sv)
+{
+    switch (sv)
+    {
+    case svInt8:  case svUInt8:  return 1;
+    case svInt16: case svUInt16: return 2;
+    case svInt32: case svUInt32: case svFloat32: return 4;
+    case svInt64: case svUInt64: case svFloat64: return 8;
+    case svStrUTF8: return sizeof(UTF8String);
+    default:
+        throw ErrCoreArray("internal error: no size of the type %d", (int)sv);
+    }
+}
+
 /* The array at `path`, or NULL if there is none or it is not an array. */
 CdAbstractArray *ArrayOrNull(CdGDSFolder &root, const char *path)
 {
@@ -103,19 +120,20 @@ CdAbstractArray *ArrayOrNull(CdGDSFolder &root, const char *path)
 
 
 // ---------------------------------------------------------------------------
-// GenoIndex
+// RunIndex
 
-void GenoIndex::Load(CdAbstractArray *index, int64_t nvar, int64_t nlayer)
+void RunIndex::Load(CdAbstractArray *index, const std::string &name,
+    const std::string &data, int64_t nvar, int64_t nrow, bool geno)
 {
     if (Length1D(index) != nvar)
     {
-        throw ErrCoreArray("%sinvalid dimension of 'genotype/@data'.",
-            ERR_SEQ);
+        throw ErrCoreArray("%sinvalid dimension of '%s'.", ERR_SEQ,
+            name.c_str());
     }
     fValues.clear();
     fLengths.clear();
     C_Int64 total = 0;
-    ScanArray<C_UInt16>(index, svUInt16, [&](size_t, C_UInt16 v) {
+    auto add = [&](C_Int32 v) {
         total += v;
         if (!fValues.empty() && fValues.back() == v &&
             fLengths.back() < 0xFFFFFFFFu)
@@ -125,12 +143,17 @@ void GenoIndex::Load(CdAbstractArray *index, int64_t nvar, int64_t nlayer)
             fValues.push_back(v);
             fLengths.push_back(1);
         }
-    });
-    if (total > nlayer)
+    };
+    if (geno)
+        ScanArray<C_UInt16>(index, svUInt16, [&](size_t, C_UInt16 v) { add(v); });
+    else
+        ScanArray<C_Int32>(index, svInt32, [&](size_t, C_Int32 v) {
+            add(v < 0 ? 0 : v); });
+    if (total > nrow)
     {
-        throw ErrCoreArray("%s'genotype/@data' needs %lld layers, but "
-            "'genotype/data' has %lld.", ERR_SEQ, (long long)total,
-            (long long)nlayer);
+        throw ErrCoreArray("%s'%s' needs %lld rows, but '%s' has %lld.",
+            ERR_SEQ, name.c_str(), (long long)total, data.c_str(),
+            (long long)nrow);
     }
     fTotal = (size_t)nvar;
     fPos = fRun = fRunOff = 0;
@@ -138,7 +161,24 @@ void GenoIndex::Load(CdAbstractArray *index, int64_t nvar, int64_t nlayer)
     fLoaded = true;
 }
 
-void GenoIndex::Get(size_t var, C_Int64 &offset, C_Int64 &value)
+void RunIndex::LoadOnes(int64_t nvar)
+{
+    fValues.clear();
+    fLengths.clear();
+    for (int64_t n = nvar; n > 0; )
+    {
+        const C_UInt32 len = (C_UInt32)std::min<int64_t>(n, 0xFFFFFFFFu);
+        fValues.push_back(1);
+        fLengths.push_back(len);
+        n -= len;
+    }
+    fTotal = (size_t)nvar;
+    fPos = fRun = fRunOff = 0;
+    fSum = 0;
+    fLoaded = true;
+}
+
+void RunIndex::Get(size_t var, C_Int64 &offset, C_Int64 &value)
 {
     if (var >= fTotal)
         throw ErrCoreArray("internal error: no variant %lld in the index",
@@ -483,7 +523,8 @@ void SeqFile::ScanGeno(int64_t start, int64_t count, TOUT *out, size_t elem,
     {
         CdAbstractArray *idx = FindArray(Root(), "genotype/@data");
         if (!idx) throw ErrCoreArray("%sno 'genotype/@data' variable.", ERR_SEQ);
-        fGenoIdx.Load(idx, (int64_t)fVarSel.Total(), geno->GetDLen(0));
+        fGenoIdx.Load(idx, "genotype/@data", "genotype/data",
+            (int64_t)fVarSel.Total(), geno->GetDLen(0), true);
     }
 
     const size_t cells = ns * P;   // the alleles of a variant
@@ -572,6 +613,21 @@ void SeqFile::ReadDosage(int64_t start, int64_t count, void *out, C_SVType sv,
     bool alt, bool variant_major)
 {
     const size_t ns = fSampSel.Count(), P = (size_t)fPloidy;
+    if (!FindArray(Root(), "genotype/data"))
+    {
+        // no genotypes: the dosages in annotation/format/DS
+        if (sv == svFloat32)
+            ReadDosageDS(start, count, (C_Float32 *)out, alt, variant_major);
+        else if (sv == svFloat64)
+            ReadDosageDS(start, count, (C_Float64 *)out, alt, variant_major);
+        else
+        {
+            throw ErrCoreArray("invalid output type (%d): the file has no "
+                "genotypes, and the dosages in 'annotation/format/DS' are "
+                "GDS_SV_FLOAT32 or GDS_SV_FLOAT64", (int)sv);
+        }
+        return;
+    }
     switch (sv)
     {
     case svInt8:
@@ -629,6 +685,293 @@ void SeqFile::ReadPhase(int64_t start, int64_t count, C_Int8 *out,
         }
         b = b1;
     }
+}
+
+
+
+// ---------------------------------------------------------------------------
+// Annotation: INFO and FORMAT fields, derived variables, DS
+
+template<typename F>
+void SeqFile::ForRuns(RunIndex &idx, int64_t start, int64_t count,
+    C_Int64 max_rows, F f)
+{
+    int64_t b = 0;
+    while (b < count)
+    {
+        const C_Int32 v0 = fVarSel.Index((size_t)(start + b));
+        C_Int64 off0, val;
+        idx.Get((size_t)v0, off0, val);
+        C_Int64 nrow = val;
+        int64_t b1 = b + 1;
+        for (; b1 < count; b1++)
+        {
+            const C_Int32 v = fVarSel.Index((size_t)(start + b1));
+            if (v != v0 + (C_Int32)(b1 - b)) break;
+            C_Int64 off;
+            idx.Get((size_t)v, off, val);
+            if (off + val - off0 > max_rows) break;
+            nrow = off + val - off0;
+        }
+        f(b, b1 - b, off0, nrow);
+        b = b1;
+    }
+}
+
+SeqFile::Field SeqFile::InfoField(const char *name)
+{
+    if (!name || !*name) throw ErrCoreArray("the field name is empty");
+    std::string path(name);
+    if (path.compare(0, 11, "annotation/") != 0)
+        path = "annotation/info/" + path;
+    Field f;
+    f.Data = FindArray(Root(), path.c_str());
+    if (!f.Data) throw ErrCoreArray("no INFO field '%s'", path.c_str());
+    const int nd = f.Data->DimCnt();
+    if (nd != 1 && nd != 2)
+        throw ErrCoreArray("%sinvalid dimension of '%s'.", ERR_SEQ, path.c_str());
+    f.Width = (nd == 2) ? (size_t)f.Data->GetDLen(1) : 1;
+    f.Format = false;
+
+    RunIndex &idx = fFieldIdx[path];
+    if (!idx.Loaded())
+    {
+        // the index, annotation/info/@NAME, if any
+        const size_t k = path.rfind('/');
+        const std::string ip = path.substr(0, k + 1) + "@" + path.substr(k + 1);
+        CdAbstractArray *a = FindArray(Root(), ip.c_str());
+        if (a)
+        {
+            idx.Load(a, ip, path, (int64_t)fVarSel.Total(),
+                f.Data->GetDLen(0), false);
+        } else {
+            if (f.Data->GetDLen(0) != (C_Int32)fVarSel.Total())
+            {
+                throw ErrCoreArray("%sinvalid dimension of '%s'.", ERR_SEQ,
+                    path.c_str());
+            }
+            idx.LoadOnes((int64_t)fVarSel.Total());
+        }
+    }
+    f.Index = &idx;
+    return f;
+}
+
+SeqFile::Field SeqFile::FormatField(const char *name)
+{
+    if (!name || !*name) throw ErrCoreArray("the field name is empty");
+    std::string path(name);
+    if (path.compare(0, 11, "annotation/") != 0)
+        path = "annotation/format/" + path;
+    const std::string dp = path + "/data";
+    Field f;
+    f.Data = FindArray(Root(), dp.c_str());
+    if (!f.Data) throw ErrCoreArray("no FORMAT field '%s'", path.c_str());
+    if (f.Data->DimCnt() != 2 ||
+        f.Data->GetDLen(1) != (C_Int32)fSampSel.Total())
+    {
+        throw ErrCoreArray("%sinvalid dimension of '%s'.", ERR_SEQ, dp.c_str());
+    }
+    f.Width = 1;
+    f.Format = true;
+
+    RunIndex &idx = fFieldIdx[dp];
+    if (!idx.Loaded())
+    {
+        const std::string ip = path + "/@data";
+        CdAbstractArray *a = FindArray(Root(), ip.c_str());
+        if (a)
+        {
+            idx.Load(a, ip, dp, (int64_t)fVarSel.Total(),
+                f.Data->GetDLen(0), false);
+        } else {
+            if (f.Data->GetDLen(0) != (C_Int32)fVarSel.Total())
+            {
+                throw ErrCoreArray("%sinvalid dimension of '%s'.", ERR_SEQ,
+                    dp.c_str());
+            }
+            idx.LoadOnes((int64_t)fVarSel.Total());
+        }
+    }
+    f.Index = &idx;
+    return f;
+}
+
+int64_t SeqFile::FieldCount(Field &f, int64_t start, int64_t count,
+    int32_t *per_variant)
+{
+    int64_t total = 0;
+    for (int64_t i = 0; i < count; i++)
+    {
+        C_Int64 off, val;
+        f.Index->Get((size_t)fVarSel.Index((size_t)(start + i)), off, val);
+        const int64_t n = val * (int64_t)f.Width;
+        if (per_variant) per_variant[i] = (int32_t)n;
+        total += n;
+    }
+    return total;
+}
+
+void SeqFile::ReadFormatRows(CdAbstractArray *a, C_Int64 row, C_Int64 nrow,
+    void *out, C_SVType sv)
+{
+    const size_t S = fSampSel.Total(), ns = fSampSel.Count();
+    if (nrow <= 0 || ns == 0) return;
+    C_Int32 st[2] = { (C_Int32)row, 0 }, cnt[2] = { (C_Int32)nrow, (C_Int32)S };
+    if (ns == S)
+    {
+        a->ReadData(st, cnt, out, sv);
+        return;
+    }
+    const C_BOOL *ssel;
+    fSampSel.FileRange(0, (int64_t)ns, st[1], cnt[1], ssel);
+    if ((size_t)cnt[1] == ns)
+    {
+        a->ReadData(st, cnt, out, sv);  // a range of samples
+        return;
+    }
+    if (fOnes.size() < (size_t)nrow) fOnes.resize((size_t)nrow, 1);
+    const C_BOOL *sel[2] = { &fOnes[0], ssel };
+    a->ReadDataEx(st, cnt, sel, out, sv);
+}
+
+void SeqFile::ReadField(Field &f, int64_t start, int64_t count, void *out,
+    C_SVType sv)
+{
+    const size_t esize = SVSize(sv);
+    const size_t per_row = f.Format ? fSampSel.Count() : f.Width;
+    char *p = (char *)out;
+    ForRuns(*f.Index, start, count, std::numeric_limits<C_Int64>::max(),
+        [&](int64_t, int64_t, C_Int64 row, C_Int64 nrow) {
+            if (nrow <= 0) return;
+            if (f.Format)
+                ReadFormatRows(f.Data, row, nrow, p, sv);
+            else if (f.Data->DimCnt() == 1)
+            {
+                C_Int32 st = (C_Int32)row, cnt = (C_Int32)nrow;
+                f.Data->ReadData(&st, &cnt, p, sv);
+            } else {
+                C_Int32 st[2] = { (C_Int32)row, 0 };
+                C_Int32 cnt[2] = { (C_Int32)nrow, (C_Int32)f.Width };
+                f.Data->ReadData(st, cnt, p, sv);
+            }
+            p += (size_t)nrow * per_row * esize;
+        });
+}
+
+bool SeqFile::ReadDerived(const char *name, int64_t start, int64_t count,
+    std::vector<UTF8String> &out)
+{
+    static const char *const names[] = { "$ref", "$alt", "$num_allele",
+        "$chrom_pos", "$chrom_pos_allele" };
+    int k = -1;
+    for (int i = 0; i < 5; i++)
+        if (name && std::strcmp(name, names[i]) == 0) k = i;
+    if (k < 0) return false;
+
+    fVarSel.CheckRange(start, count, "variants");
+    out.assign((size_t)count, UTF8String());
+    if (count <= 0) return true;
+    std::vector<UTF8String> allele((size_t)count), chrom;
+    std::vector<C_Int64> pos;
+    if (k != 3)
+    {
+        ReadSelected(VariantVar("allele"), fVarSel, start, count, &allele[0],
+            svStrUTF8);
+    }
+    if (k >= 3)
+    {
+        chrom.resize((size_t)count);
+        pos.resize((size_t)count);
+        ReadSelected(VariantVar("chromosome"), fVarSel, start, count,
+            &chrom[0], svStrUTF8);
+        ReadSelected(VariantVar("position"), fVarSel, start, count, &pos[0],
+            svInt64);
+    }
+    for (size_t i = 0; i < (size_t)count; i++)
+    {
+        const UTF8String &a = allele[i];
+        const size_t comma = a.find(',');
+        switch (k)
+        {
+        case 0:  // the reference allele: before the first comma
+            out[i] = a.substr(0, comma);
+            break;
+        case 1:  // the other alleles: after the first comma
+            out[i] = (comma == UTF8String::npos) ? UTF8String() :
+                a.substr(comma + 1);
+            break;
+        case 2:  // the number of alleles
+            {
+                size_t n = a.empty() ? 0 : 1;
+                for (size_t j = 0; j < a.size(); j++) if (a[j] == ',') n++;
+                out[i] = std::to_string(n);
+                break;
+            }
+        default:  // chromosome:position, then _alleles
+            out[i] = chrom[i] + ":" + std::to_string(pos[i]);
+            if (k == 4)
+            {
+                UTF8String s = a;
+                std::replace(s.begin(), s.end(), ',', '_');
+                out[i] += "_" + s;
+            }
+        }
+    }
+    return true;
+}
+
+template<typename TOUT>
+void SeqFile::ReadDosageDS(int64_t start, int64_t count, TOUT *out, bool alt,
+    bool variant_major)
+{
+    if (!FindArray(Root(), "annotation/format/DS/data"))
+    {
+        throw ErrCoreArray("the file has no genotypes ('genotype/data') and "
+            "no dosages ('annotation/format/DS')");
+    }
+    Field f = FormatField("DS");
+    const size_t ns = fSampSel.Count();
+    if (count <= 0 || ns == 0) return;
+    const TOUT NaN = std::numeric_limits<TOUT>::quiet_NaN();
+    const C_Int64 max_rows = std::max<C_Int64>(1,
+        (C_Int64)(CHUNK_BYTES / (ns * sizeof(double))));
+    std::vector<double> rows;   // [row][sample]
+    std::vector<TOUT> tmp;      // [variant][sample] of a run
+    ForRuns(*f.Index, start, count, max_rows,
+        [&](int64_t b, int64_t n, C_Int64 row, C_Int64 nrow) {
+            rows.resize((size_t)nrow * ns);
+            if (nrow > 0) ReadFormatRows(f.Data, row, nrow, &rows[0], svFloat64);
+            TOUT *dst = out + (size_t)b * ns;
+            if (!variant_major)
+            {
+                tmp.resize((size_t)n * ns);
+                dst = &tmp[0];
+            }
+            size_t r = 0;   // the first row of the variant
+            for (int64_t i = 0; i < n; i++)
+            {
+                C_Int64 off, m;
+                f.Index->Get((size_t)fVarSel.Index((size_t)(start + b + i)),
+                    off, m);
+                r = (size_t)(off - row);
+                for (size_t s = 0; s < ns; s++)
+                {
+                    // the dosage of the other alleles: the sum of the DS
+                    // values (one per alternative allele)
+                    double sum = (m > 0) ? 0 : NAN;
+                    for (C_Int64 j = 0; j < m; j++)
+                        sum += rows[(r + (size_t)j) * ns + s];
+                    dst[(size_t)i * ns + s] = (sum == sum) ?
+                        (TOUT)(alt ? sum : fPloidy - sum) : NaN;
+                }
+            }
+            if (!variant_major)
+            {
+                TransposeTo(&tmp[0], (size_t)n, ns, 1, out + (size_t)b,
+                    (size_t)count);
+            }
+        });
 }
 
 } /* namespace CoreArrayGenetics */

@@ -7,6 +7,10 @@
 #include "capi_internal.h"
 #include "seq_file.h"
 
+#include <cstring>
+#include <string>
+#include <vector>
+
 using namespace CoreArray;
 using namespace CoreArrayGenetics;
 
@@ -36,6 +40,89 @@ void check_block(SeqFile &f, int64_t start, int64_t count, size_t elem,
     f.VariantSel().CheckRange(start, count, "variants");
     CheckBuffer(out, n,
         count * (int64_t)f.SampleSel().Count() * (int64_t)elem);
+}
+
+/* -1 if `name` is not a derived variable, 1 if it holds numbers ("$num_allele"),
+ * else 0 (strings). */
+int derived_kind(const char *name)
+{
+    if (!name || name[0] != '$') return -1;
+    return std::strcmp(name, "$num_allele") == 0 ? 1 : 0;
+}
+
+template<typename T>
+void store_ints(const std::vector<C_Int64> &v, void *buf)
+{
+    T *p = (T *)buf;
+    for (size_t i = 0; i < v.size(); i++) p[i] = (T)v[i];
+}
+
+/* Write `v` to `buf` as the number type `sv`. */
+void store_ints(const std::vector<C_Int64> &v, void *buf, C_SVType sv)
+{
+    switch (sv)
+    {
+    case svInt8:    store_ints<C_Int8>(v, buf); break;
+    case svUInt8:   store_ints<C_UInt8>(v, buf); break;
+    case svInt16:   store_ints<C_Int16>(v, buf); break;
+    case svUInt16:  store_ints<C_UInt16>(v, buf); break;
+    case svInt32:   store_ints<C_Int32>(v, buf); break;
+    case svUInt32:  store_ints<C_UInt32>(v, buf); break;
+    case svInt64:   store_ints<C_Int64>(v, buf); break;
+    case svUInt64:  store_ints<C_UInt64>(v, buf); break;
+    case svFloat32: store_ints<C_Float32>(v, buf); break;
+    case svFloat64: store_ints<C_Float64>(v, buf); break;
+    default:
+        throw ErrCoreArray("invalid output type (%d)", (int)sv);
+    }
+}
+
+/* An INFO or FORMAT field, after checking the range of variants. */
+SeqFile::Field field_of(SeqFile &f, bool format, const char *name,
+    int64_t start, int64_t count)
+{
+    SeqFile::Field fd = format ? f.FormatField(name) : f.InfoField(name);
+    f.VariantSel().CheckRange(start, count, "variants");
+    return fd;
+}
+
+/* The number of values of a field in [start, start+count). */
+int64_t field_values(SeqFile &f, SeqFile::Field &fd, int64_t start,
+    int64_t count)
+{
+    int64_t n = f.FieldCount(fd, start, count, NULL);
+    if (fd.Format) n *= (int64_t)f.SampleSel().Count();
+    return n;
+}
+
+int64_t field_count(gds_seq_t *g, bool format, const char *name,
+    int64_t start, int64_t count, int32_t *per_variant)
+{
+    SeqFile &f = seq_of(g);
+    SeqFile::Field fd = field_of(f, format, name, start, count);
+    return f.FieldCount(fd, start, count, per_variant);
+}
+
+int read_field(gds_seq_t *g, bool format, const char *name, int64_t start,
+    int64_t count, void *buf, int64_t n, gds_svtype_t out_svtype)
+{
+    SeqFile &f = seq_of(g);
+    SeqFile::Field fd = field_of(f, format, name, start, count);
+    CheckNumberType(out_svtype);
+    CheckBuffer(buf, n, field_values(f, fd, start, count));
+    f.ReadField(fd, start, count, buf, (C_SVType)out_svtype);
+    return 0;
+}
+
+int64_t read_field_str(gds_seq_t *g, bool format, const char *name,
+    int64_t start, int64_t count, char *buf, int64_t bufsize,
+    int32_t *lengths)
+{
+    SeqFile &f = seq_of(g);
+    SeqFile::Field fd = field_of(f, format, name, start, count);
+    std::vector<UTF8String> s((size_t)field_values(f, fd, start, count));
+    if (!s.empty()) f.ReadField(fd, start, count, &s[0], svStrUTF8);
+    return PackStrings(s, buf, bufsize, lengths);
 }
 
 } /* anonymous namespace */
@@ -239,8 +326,26 @@ int gds_seq_read_variant_var(gds_seq_t *g, const char *name, int64_t start,
 {
     GDS_TRY_INT({
         SeqFile &f = seq_of(g);
-        ReadVarNumber(f.VariantVar(name), f.VariantSel(), "variants", start,
-            count, buf, n, out_svtype);
+        const int dk = derived_kind(name);
+        if (dk < 0)
+        {
+            ReadVarNumber(f.VariantVar(name), f.VariantSel(), "variants",
+                start, count, buf, n, out_svtype);
+            return 0;
+        }
+        if (dk == 0)
+        {
+            throw ErrCoreArray("'%s' holds strings: read it with "
+                "gds_seq_read_variant_str()", name);
+        }
+        f.VariantSel().CheckRange(start, count, "variants");
+        CheckBuffer(buf, n, count);
+        CheckNumberType(out_svtype);
+        std::vector<UTF8String> s;
+        f.ReadDerived(name, start, count, s);
+        std::vector<C_Int64> v(s.size());
+        for (size_t i = 0; i < s.size(); i++) v[i] = std::stoll(s[i]);
+        store_ints(v, buf, (C_SVType)out_svtype);
         return 0;
     })
 }
@@ -262,6 +367,13 @@ int64_t gds_seq_read_variant_str(gds_seq_t *g, const char *name,
 {
     GDS_TRY_INT({
         SeqFile &f = seq_of(g);
+        std::vector<UTF8String> s;
+        if (derived_kind(name) >= 0)
+        {
+            if (!f.ReadDerived(name, start, count, s))
+                throw ErrCoreArray("no derived variable '%s'", name);
+            return PackStrings(s, buf, bufsize, lengths);
+        }
         return ReadVarString(f.VariantVar(name), f.VariantSel(), "variants",
             start, count, buf, bufsize, lengths);
     })
@@ -307,7 +419,6 @@ int gds_seq_read_dosage_by_variant(gds_seq_t *g, int64_t start,
         }
         if (allele != GDS_SEQ_DOSAGE_REF && allele != GDS_SEQ_DOSAGE_ALT)
             throw ErrCoreArray("invalid dosage allele (%d)", (int)allele);
-        f.GenoNode();
         check_block(f, start, count, 1, out, n);
         f.ReadDosage(start, count, out, (C_SVType)out_svtype,
             allele == GDS_SEQ_DOSAGE_ALT, vm);
@@ -327,6 +438,61 @@ int gds_seq_read_phase_by_variant(gds_seq_t *g, int64_t start, int64_t count,
         check_block(f, start, count, elem, out, n);
         f.ReadPhase(start, count, out, vm);
         return 0;
+    })
+}
+
+/* ---- INFO and FORMAT fields -------------------------------------------- */
+int64_t gds_seq_info_count(gds_seq_t *g, const char *name, int64_t start,
+                           int64_t count, int32_t *per_variant)
+{
+    GDS_TRY_INT({
+        return field_count(g, false, name, start, count, per_variant);
+    })
+}
+
+int64_t gds_seq_format_count(gds_seq_t *g, const char *name, int64_t start,
+                             int64_t count, int32_t *per_variant)
+{
+    GDS_TRY_INT({
+        return field_count(g, true, name, start, count, per_variant);
+    })
+}
+
+int gds_seq_read_info(gds_seq_t *g, const char *name, int64_t start,
+                      int64_t count, void *buf, int64_t n,
+                      gds_svtype_t out_svtype)
+{
+    GDS_TRY_INT({
+        return read_field(g, false, name, start, count, buf, n, out_svtype);
+    })
+}
+
+int gds_seq_read_format(gds_seq_t *g, const char *name, int64_t start,
+                        int64_t count, void *buf, int64_t n,
+                        gds_svtype_t out_svtype)
+{
+    GDS_TRY_INT({
+        return read_field(g, true, name, start, count, buf, n, out_svtype);
+    })
+}
+
+int64_t gds_seq_read_info_str(gds_seq_t *g, const char *name, int64_t start,
+                              int64_t count, char *buf, int64_t bufsize,
+                              int32_t *lengths)
+{
+    GDS_TRY_INT({
+        return read_field_str(g, false, name, start, count, buf, bufsize,
+            lengths);
+    })
+}
+
+int64_t gds_seq_read_format_str(gds_seq_t *g, const char *name,
+                                int64_t start, int64_t count, char *buf,
+                                int64_t bufsize, int32_t *lengths)
+{
+    GDS_TRY_INT({
+        return read_field_str(g, true, name, start, count, buf, bufsize,
+            lengths);
     })
 }
 

@@ -9,27 +9,37 @@
 
 #include "gds_util.h"
 
+#include <map>
+
 namespace CoreArrayGenetics {
 
-/* The index of the genotypes, from genotype/@data: variant i has the 2-bit
- * layers [offset, offset + (value & 0x0F)) of genotype/data, where offset
+/* The rows of each variant in a variable of a SeqArray file, from its index:
+ * variant i has the rows [offset, offset + value) of the data, where offset
  * is the sum of the values of the variants before it, as in SeqArray
- * (CGenoIndex in src/Index.cpp). Kept run-length encoded; looking up the
- * variants in increasing order is fast. */
-class GenoIndex
+ * (CIndex and CGenoIndex in src/Index.cpp). For genotype/@data, the value
+ * of a variant gives its 2-bit layers of genotype/data, (value & 0x0F) of
+ * them. Kept run-length encoded; looking up the variants in increasing order
+ * is fast. */
+class RunIndex
 {
 public:
-    GenoIndex(): fLoaded(false) {}
+    RunIndex(): fLoaded(false) {}
     bool Loaded() const { return fLoaded; }
-    /* Load from `index` (genotype/@data); throws unless it has `nvar`
-     * elements and the layers are within the `nlayer` of genotype/data. */
-    void Load(CdAbstractArray *index, int64_t nvar, int64_t nlayer);
-    /* The first layer of variant `var` and its value in @data. */
+    /* Load from `index` (whose path is `name`), an index of the variable
+     * `data`, which has `nrow` rows: genotype/@data (`geno`, read as
+     * unsigned 16-bit integers), or the index of an INFO or FORMAT variable
+     * (a negative value counts as 0). Throws unless it has `nvar` elements
+     * and the rows are within `nrow`. */
+    void Load(CdAbstractArray *index, const std::string &name,
+        const std::string &data, int64_t nvar, int64_t nrow, bool geno);
+    /* One row per variant. */
+    void LoadOnes(int64_t nvar);
+    /* The first row of variant `var` and its value in the index. */
     void Get(size_t var, C_Int64 &offset, C_Int64 &value);
 
 private:
     bool fLoaded;
-    std::vector<C_UInt16> fValues;
+    std::vector<C_Int32> fValues;
     std::vector<C_UInt32> fLengths;
     size_t fTotal;
     // the position of the last lookup, and the sum of the values before it
@@ -82,11 +92,43 @@ public:
     void ReadPhase(int64_t start, int64_t count, C_Int8 *out,
         bool variant_major);
 
+    /* A variable derived from others, as seqGetData() in SeqArray gives it:
+     * "$ref", "$alt", "$num_allele", "$chrom_pos" or "$chrom_pos_allele".
+     * Returns false if `name` is not one of them; else the strings of the
+     * selected variants [start, start+count) in `out`. */
+    bool ReadDerived(const char *name, int64_t start, int64_t count,
+        std::vector<UTF8String> &out);
+
+    /* An INFO field (annotation/info/NAME) or a FORMAT field
+     * (annotation/format/NAME/data), `name` being NAME or a path that starts
+     * with "annotation/". */
+    struct Field
+    {
+        CdAbstractArray *Data;
+        RunIndex *Index;
+        size_t Width;   // INFO: values per row; FORMAT: 1
+        bool Format;    // FORMAT: the rows are [row][sample]
+    };
+    Field InfoField(const char *name);
+    Field FormatField(const char *name);
+
+    /* The number of values (INFO) or entries (FORMAT, each with a value per
+     * selected sample) of each of the selected variants [start,
+     * start+count) in `per_variant` (if not NULL); returns their sum. */
+    int64_t FieldCount(Field &f, int64_t start, int64_t count,
+        int32_t *per_variant);
+    /* Read the values of the selected variants [start, start+count), with
+     * the selected samples for FORMAT, as `sv` into `out` (which holds
+     * UTF8String objects if sv is svStrUTF8). */
+    void ReadField(Field &f, int64_t start, int64_t count, void *out,
+        C_SVType sv);
+
 private:
     int fPloidy;
     Selection fSampSel, fVarSel;
     std::vector< std::vector<C_UInt8> > fSampStack, fVarStack;
-    GenoIndex fGenoIdx;
+    RunIndex fGenoIdx;
+    std::map<std::string, RunIndex> fFieldIdx;  // by the path of the data
 
     // the chromosomes run-length encoded, loaded on first use
     bool fChromLoaded;
@@ -112,6 +154,25 @@ private:
     template<typename TOUT, typename EMIT>
     void ScanGeno(int64_t start, int64_t count, TOUT *out, size_t elem,
         bool variant_major, EMIT emit);
+
+    /* Call f(b, n, row, nrow) for each run of the selected variants
+     * [start, start+count) that are consecutive in the file: the selected
+     * variants [start+b, start+b+n), which have the rows [row, row+nrow) by
+     * `idx`. A run has at most `max_rows` rows, unless it is one variant. */
+    template<typename F>
+    void ForRuns(RunIndex &idx, int64_t start, int64_t count,
+        C_Int64 max_rows, F f);
+
+    /* Read the rows [row, row+nrow) of `a`, a FORMAT variable [row][sample],
+     * with the selected samples only, as `sv` into out[nrow][samples]. */
+    void ReadFormatRows(CdAbstractArray *a, C_Int64 row, C_Int64 nrow,
+        void *out, C_SVType sv);
+    std::vector<C_BOOL> fOnes;
+
+    /* The dosages from annotation/format/DS, in a file without genotypes. */
+    template<typename TOUT>
+    void ReadDosageDS(int64_t start, int64_t count, TOUT *out, bool alt,
+        bool variant_major);
 };
 
 } /* namespace CoreArrayGenetics */

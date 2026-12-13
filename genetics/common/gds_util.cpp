@@ -175,11 +175,8 @@ void CheckBuffer(const void *out, int64_t n, int64_t need)
     }
 }
 
-void ReadVarNumber(CdAbstractArray *a, const Selection &sel, const char *what,
-    int64_t start, int64_t count, void *buf, int64_t n, int out_svtype)
+void CheckNumberType(int out_svtype)
 {
-    sel.CheckRange(start, count, what);
-    CheckBuffer(buf, n, count);
     const C_SVType sv = (C_SVType)out_svtype;
     if (!COREARRAY_SV_NUMERIC(sv) || sv == svCustomInt || sv == svCustomUInt ||
         sv == svCustomFloat)
@@ -187,7 +184,15 @@ void ReadVarNumber(CdAbstractArray *a, const Selection &sel, const char *what,
         throw ErrCoreArray("invalid output type (%d): use a gds_svtype_t "
             "number, or the _str function for strings", out_svtype);
     }
-    ReadSelected(a, sel, start, count, buf, sv);
+}
+
+void ReadVarNumber(CdAbstractArray *a, const Selection &sel, const char *what,
+    int64_t start, int64_t count, void *buf, int64_t n, int out_svtype)
+{
+    sel.CheckRange(start, count, what);
+    CheckBuffer(buf, n, count);
+    CheckNumberType(out_svtype);
+    ReadSelected(a, sel, start, count, buf, (C_SVType)out_svtype);
 }
 
 int64_t ReadVarString(CdAbstractArray *a, const Selection &sel,
