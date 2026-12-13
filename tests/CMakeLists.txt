@@ -60,17 +60,24 @@ if(COREARRAY_WITH_CLOUD)
 endif()
 
 # The readers of genetics files (genetics/), against reference values of the
-# SNPRelate R package in tests/genetics/data/ (see make_golden.R there).
+# SNPRelate and SeqArray R packages in tests/genetics/data/ (see
+# make_golden.R and make_seq_golden.R there).
 if(COREARRAY_WITH_GENETICS)
     set(genetics_data ${CMAKE_CURRENT_SOURCE_DIR}/genetics/data)
     corearray_test_program(snp_test genetics/snp_test.c)
     if(NOT WIN32)
         target_link_libraries(snp_test PRIVATE m)
     endif()
+    corearray_test_program(seq_test genetics/seq_test.c)
+    if(NOT WIN32)
+        target_link_libraries(seq_test PRIVATE m)
+    endif()
     corearray_test_program(snp_test_cpp genetics/snp_test_cpp.cpp)
     corearray_test_program(snp_example ${COREARRAY_EXAMPLES}/snp_example.c)
     corearray_test_program(snp_example_cpp ${COREARRAY_EXAMPLES}/snp_example.cpp)
     corearray_add_test(snp_test $<TARGET_FILE:snp_test>
+        ${COREARRAY_EXAMPLES}/data ${genetics_data})
+    corearray_add_test(seq_test $<TARGET_FILE:seq_test>
         ${COREARRAY_EXAMPLES}/data ${genetics_data})
     corearray_add_test(snp_test_cpp $<TARGET_FILE:snp_test_cpp>
         ${COREARRAY_EXAMPLES}/data)

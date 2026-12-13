@@ -74,7 +74,9 @@ The tests run the programs in `examples/` and read the files in
 `examples/data/`. Tests labelled `network` read a public file on S3; skip them
 with `ctest -LE network`. The readers of genetics files are compared with
 reference values of the R packages, in `tests/genetics/data/`; to make them
-again, run `Rscript tests/genetics/make_golden.R` (needs gdsfmt and SNPRelate). CI runs the tests on Linux and macOS, for shared and
+again, run `Rscript tests/genetics/make_golden.R` (needs gdsfmt and SNPRelate)
+and `Rscript tests/genetics/make_seq_golden.R` (needs gdsfmt and SeqArray).
+CI runs the tests on Linux and macOS, for shared and
 static builds, and builds the examples against the installed library with
 `find_package` and `pkg-config`.
 
