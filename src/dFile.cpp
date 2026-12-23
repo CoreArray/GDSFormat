@@ -565,8 +565,14 @@ void CdGDSObj::RaiseInvalidAssign(const char *ThisClass, CdGDSObj *Source)
 
 void CdGDSObj::_GDSObjInitProc(CdObjClassMgr &Sender, CdObject *Obj, void *Data)
 {
+	// the object holds a reference to its stream from now on, which its
+	// destructor releases even if loading fails and the object is deleted
 	if (dynamic_cast<CdGDSObj*>(Obj))
-		static_cast<CdGDSObj*>(Obj)->fGDSStream = (CdBlockStream*)Data;
+	{
+		CdBlockStream *Stream = (CdBlockStream*)Data;
+		static_cast<CdGDSObj*>(Obj)->fGDSStream = Stream;
+		if (Stream) Stream->AddRef();
+	}
 }
 
 
@@ -1956,8 +1962,9 @@ void CdGDSFolder::_LoadItem(TNode &I)
 			CdObjRef *obj = NULL;
 
 			try{
+				// the object gets IStream, with a reference, before loading
 				obj = fGDSStream->Collection().ClassMgr()->
-					ToObj(Reader, _GDSObjInitProc, fGDSStream, false);
+					ToObj(Reader, _GDSObjInitProc, IStream, false);
 			}
 			catch (exception &E)
 			{
@@ -1971,8 +1978,6 @@ void CdGDSFolder::_LoadItem(TNode &I)
 			{
 				I.Obj = static_cast<CdGDSObj*>(obj);
 				I.Obj->fFolder = this;
-				I.Obj->fGDSStream = IStream;
-				IStream->AddRef();
 			} else {
 				if (obj) delete obj;
 				throw ErrGDSObj(ERR_INVALID_GDS_OBJ);
@@ -2336,11 +2341,20 @@ void CdGDSStreamContainer::Loading(CdReader &Reader, TdVersion Version)
 
 		if (fBufStream)
 			fBufStream->Release();
-		fBufStream = new CdBufStream(fGDSStream->Collection()[vAllocID]);
+		vAllocStream = fGDSStream->Collection()[vAllocID];
+		fBufStream = new CdBufStream(vAllocStream);
 		fBufStream->AddRef();
 
 		if (fPipeInfo)
-			fPipeInfo->PushReadPipe(*fBufStream);
+		{
+			// if the data cannot be decoded, the node is still loaded, and
+			// reading the data gives the error
+			try {
+				fPipeInfo->PushReadPipe(*fBufStream);
+			} catch (exception &E) {
+				fBufStream->PushPipe(new CdErrorStreamPipe(E.what()));
+			}
+		}
 	} else {
 		throw ErrGDSStreamContainer(ERR_GDSStream, "CdGDSStreamContainer");
 	}
@@ -2388,7 +2402,9 @@ void CdGDSStreamContainer::SetPackedMode(const char *Mode)
 
 	if (fPipeInfo ? (!fPipeInfo->Equal(Mode)) : true)
 	{
-		if (vAllocStream && fGDSStream && (vAllocStream->GetSize()>0))
+		// the data, even if empty, are written again with the new method,
+		// which also writes its header and saves the node
+		if (vAllocStream && fGDSStream)
 		{
 			Synchronize();
 

@@ -71,6 +71,29 @@ bool is_cloud_url(const char *s)
         !std::strncmp(s, "az://", 5));
 }
 
+/* True if the node is in a file opened read-only. The engine checks this when
+ * a node is added or changed, but not when an array is appended to or written. */
+bool is_readonly(CdGDSObj *o)
+{
+    CdGDSFile *f = o->GDSFile();
+    return f && f->ReadOnly();
+}
+
+/* Run `stmt`, which reads or writes the data of an array, in a function that
+ * returns -1 on error. The engine's messages for data that cannot be written
+ * or read name the wrong mode ("Write-Only" when they cannot be written), so
+ * say why and what to call instead. */
+#define GDS_TRY_ALLOC(stmt) \
+    try { stmt; } \
+    catch (ErrAllocWrite &) { \
+        set_error("the array is compressed and cannot be written: " \
+            "call gds_set_compression(node, \"\") before writing"); \
+        return -1; } \
+    catch (ErrAllocRead &) { \
+        set_error("the compressed array is being written: " \
+            "call gds_finalize(node) before reading"); \
+        return -1; }
+
 /* Create an empty array container for a storage-type name, or NULL. */
 CdGDSObj *new_array_for(const char *storage)
 {
@@ -377,7 +400,7 @@ int gds_read_data(gds_node_t *node, void *buf, int64_t n, gds_svtype_t out_svtyp
         if (!buf) { set_error("buf is NULL"); return -1; }
         if (n < a->TotalCount()) { set_error("buffer too small"); return -1; }
         /* Start=NULL, Length=NULL => read the whole array. */
-        a->ReadData(NULL, NULL, buf, (C_SVType)out_svtype);
+        GDS_TRY_ALLOC(a->ReadData(NULL, NULL, buf, (C_SVType)out_svtype));
         return 0;
     })
 }
@@ -394,8 +417,8 @@ int gds_read_data_sub(gds_node_t *node, const int32_t *start, const int32_t *len
         int64_t want = 1;
         for (int i = 0; i < nd; i++) want *= length[i];
         if (n < want) { set_error("buffer too small"); return -1; }
-        a->ReadData((const C_Int32 *)start, (const C_Int32 *)length, buf,
-                    (C_SVType)out_svtype);
+        GDS_TRY_ALLOC(a->ReadData((const C_Int32 *)start, (const C_Int32 *)length,
+                                  buf, (C_SVType)out_svtype));
         return 0;
     })
 }
@@ -420,8 +443,8 @@ int gds_read_data_sel(gds_node_t *node, const int32_t *start, const int32_t *len
             want *= kept;
         }
         if (n < want) { set_error("buffer too small"); return -1; }
-        a->ReadDataEx((const C_Int32 *)start, (const C_Int32 *)length,
-                      (const C_BOOL *const *)selection, buf, (C_SVType)out_svtype);
+        GDS_TRY_ALLOC(a->ReadDataEx((const C_Int32 *)start, (const C_Int32 *)length,
+            (const C_BOOL *const *)selection, buf, (C_SVType)out_svtype));
         return 0;
     })
 }
@@ -441,7 +464,7 @@ int64_t gds_read_str(gds_node_t *node, int64_t start, int64_t count,
         {
             C_Int32 st = (C_Int32)start;
             C_Int32 len = (C_Int32)count;
-            a->ReadData(&st, &len, &tmp[0], svStrUTF8);
+            GDS_TRY_ALLOC(a->ReadData(&st, &len, &tmp[0], svStrUTF8));
         }
         int64_t total = 0;
         int64_t off = 0;
@@ -512,7 +535,8 @@ int gds_append(gds_node_t *node, const void *buf, int64_t n, gds_svtype_t in_svt
         CdAbstractArray *a = dynamic_cast<CdAbstractArray *>(as_obj(node));
         if (!a) { set_error("node is not an array"); return -1; }
         if (!buf) { set_error("buf is NULL"); return -1; }
-        a->Append(buf, (ssize_t)n, (C_SVType)in_svtype);
+        if (is_readonly(a)) { set_error("the GDS file is read-only"); return -1; }
+        GDS_TRY_ALLOC(a->Append(buf, (ssize_t)n, (C_SVType)in_svtype));
         return 0;
     })
 }
@@ -529,8 +553,9 @@ int gds_write_data_sub(gds_node_t *node, const int32_t *start, const int32_t *le
         int64_t want = 1;
         for (int i = 0; i < nd; i++) want *= length[i];
         if (n < want) { set_error("buffer too small"); return -1; }
-        a->WriteData((const C_Int32 *)start, (const C_Int32 *)length, buf,
-                     (C_SVType)in_svtype);
+        if (is_readonly(a)) { set_error("the GDS file is read-only"); return -1; }
+        GDS_TRY_ALLOC(a->WriteData((const C_Int32 *)start, (const C_Int32 *)length,
+                                   buf, (C_SVType)in_svtype));
         return 0;
     })
 }
