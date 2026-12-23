@@ -256,7 +256,9 @@ gds_node_t *gds_add_array(gds_node_t *parent, const char *name, const char *stor
  * (each entry a dimension length). Returns the new node or NULL. */
 gds_node_t *gds_add_array_dim(gds_node_t *parent, const char *name, const char *storage,
                               const int32_t *dims, int ndim);
-/* Append `n` elements from `buf` (given as `in_svtype`) to a 1-D array. 0/-1. */
+/* Append `n` elements from `buf` (given as `in_svtype`) to a 1-D array. 0/-1.
+ * Compressed data cannot be appended to after gds_finalize() or after the
+ * file is opened again: call gds_set_compression(node, "") first. */
 int gds_append(gds_node_t *node, const void *buf, int64_t n, gds_svtype_t in_svtype);
 /* Write `n` elements from `buf` into the hyperslab `start[]`/`length[]` (each
  * with gds_dim_cnt entries) of a pre-sized array. `n` must be >=
@@ -269,7 +271,9 @@ int gds_delete_node(gds_node_t *node);
  * or "LZMA". Call this AFTER writing/appending all the data: it compresses the
  * data already in the node. Then call gds_finalize() before reading it back.
  * So the write sequence is:  add_array -> append... -> set_compression ->
- * finalize. Returns 0/-1. */
+ * finalize. On an array with no element, it sets the method of the data
+ * appended later. Mode "" decompresses the data, so that they can be written
+ * again. Returns 0/-1. */
 int gds_set_compression(gds_node_t *node, const char *mode);
 /* Finalize an array after writing: flush buffers and close the compression
  * stream, switching it from write mode to readable mode. Required after
