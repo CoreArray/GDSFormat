@@ -51,7 +51,10 @@ CdVL_Int::CdVL_Int(): CdArray<TVL_Int>(1)
 
 void CdVL_Int::AppendIter(CdIterator &I, C_Int64 Count)
 {
-	if ((Count >= 65536) && (typeid(*this) == typeid(*I.Handler)))
+	_CheckAppend(Count);
+	// a container cannot be both ends of a stream copy
+	if ((Count >= 65536) && (typeid(*this) == typeid(*I.Handler)) &&
+		(I.Handler != this))
 	{
 		if (fAllocator.BufStream())
 		{
@@ -63,6 +66,8 @@ void CdVL_Int::AppendIter(CdIterator &I, C_Int64 Count)
 			SIZE64 P1 = Src->fCurStreamPosition;
 			Src->SetStreamPos(I.Ptr + Count);
 			SIZE64 SrcLen = Src->fCurStreamPosition - P1;
+			// append at the end, wherever a read has left the position
+			fAllocator.SetPosition(fTotalStreamSize);
 			fAllocator.BufStream()->CopyFrom(
 				*(Src->Allocator().BufStream()->Stream()), P1, SrcLen);
 
@@ -202,6 +207,37 @@ void CdVL_Int::Saving(CdWriter &Writer)
 	}
 }
 
+SIZE64 CdVL_Int::AllocSize(C_Int64 Num)
+{
+	// a new element is zero, which takes one byte
+	if (Num >= fTotalCount)
+		return fTotalStreamSize + (Num - fTotalCount);
+	SetStreamPos(Num);
+	return fCurStreamPosition;
+}
+
+void CdVL_Int::IterInit(CdIterator &I, SIZE64 n)
+{
+	if ((I.Ptr == fTotalCount) && (n > 0))
+	{
+		fAllocator.ZeroFill(fTotalStreamSize, n);
+		fPersistIndex.StoreFixed(fTotalCount, n, fTotalStreamSize, 1);
+		fTotalStreamSize += n;
+		fNeedUpdate = true;
+	}
+}
+
+void CdVL_Int::IterDone(CdIterator &I, SIZE64 n)
+{
+	if ((I.Ptr + n == fTotalCount) && (n > 0))
+	{
+		SetStreamPos(I.Ptr);
+		fTotalStreamSize = fCurStreamPosition;
+		fPersistIndex.Truncate(I.Ptr);
+		fNeedUpdate = true;
+	}
+}
+
 void CdVL_Int::SetStreamPos(C_Int64 idx)
 {
 	if (fCurIndex == idx)
@@ -276,7 +312,10 @@ CdVL_UInt::CdVL_UInt(): CdArray<TVL_UInt>(1)
 
 void CdVL_UInt::AppendIter(CdIterator &I, C_Int64 Count)
 {
-	if ((Count >= 65536) && (typeid(*this) == typeid(*I.Handler)))
+	_CheckAppend(Count);
+	// a container cannot be both ends of a stream copy
+	if ((Count >= 65536) && (typeid(*this) == typeid(*I.Handler)) &&
+		(I.Handler != this))
 	{
 		if (fAllocator.BufStream())
 		{
@@ -288,6 +327,8 @@ void CdVL_UInt::AppendIter(CdIterator &I, C_Int64 Count)
 			SIZE64 P1 = Src->fCurStreamPosition;
 			Src->SetStreamPos(I.Ptr + Count);
 			SIZE64 SrcLen = Src->fCurStreamPosition - P1;
+			// append at the end, wherever a read has left the position
+			fAllocator.SetPosition(fTotalStreamSize);
 			fAllocator.BufStream()->CopyFrom(
 				*(Src->Allocator().BufStream()->Stream()), P1, SrcLen);
 
@@ -425,6 +466,37 @@ void CdVL_UInt::Saving(CdWriter &Writer)
 			fPersistIndex.Attach(fGDSStream->Collection().NewBlockStream());
 		fIndexingID = fPersistIndex.Stream()->ID();
 		Writer[CdVarLenIndex::VarName()] << fIndexingID;
+	}
+}
+
+SIZE64 CdVL_UInt::AllocSize(C_Int64 Num)
+{
+	// a new element is zero, which takes one byte
+	if (Num >= fTotalCount)
+		return fTotalStreamSize + (Num - fTotalCount);
+	SetStreamPos(Num);
+	return fCurStreamPosition;
+}
+
+void CdVL_UInt::IterInit(CdIterator &I, SIZE64 n)
+{
+	if ((I.Ptr == fTotalCount) && (n > 0))
+	{
+		fAllocator.ZeroFill(fTotalStreamSize, n);
+		fPersistIndex.StoreFixed(fTotalCount, n, fTotalStreamSize, 1);
+		fTotalStreamSize += n;
+		fNeedUpdate = true;
+	}
+}
+
+void CdVL_UInt::IterDone(CdIterator &I, SIZE64 n)
+{
+	if ((I.Ptr + n == fTotalCount) && (n > 0))
+	{
+		SetStreamPos(I.Ptr);
+		fTotalStreamSize = fCurStreamPosition;
+		fPersistIndex.Truncate(I.Ptr);
+		fNeedUpdate = true;
 	}
 }
 

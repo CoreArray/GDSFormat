@@ -311,13 +311,21 @@ namespace CoreArray
 
 		virtual CdGDSObj *NewObject()
 		{
-			return (new CdPackedReal<REAL_TYPE>())->AssignPipe(*this);
+			// the new object has the same offset and scale
+			CdPackedReal<REAL_TYPE> *obj = new CdPackedReal<REAL_TYPE>();
+			obj->fOffset = fOffset;
+			obj->fScale = fScale; obj->fInvScale = fInvScale;
+			obj->_ChangeLookup();
+			return obj->AssignPipe(*this);
 		}
 
 		/// append new data from an iterator
 		virtual void AppendIter(CdIterator &I, C_Int64 Count)
 		{
-			if ((Count >= 65536) && (typeid(*this) == typeid(*I.Handler)))
+			this->_CheckAppend(Count);
+			// a container cannot be both ends of a stream copy
+			if ((Count >= 65536) && (typeid(*this) == typeid(*I.Handler)) &&
+				(I.Handler != this))
 			{
 				CdPackedReal<REAL_TYPE> *Src = (CdPackedReal<REAL_TYPE> *)I.Handler;
 				if ((this->fOffset == Src->fOffset) &&
@@ -325,6 +333,9 @@ namespace CoreArray
 					this->fAllocator.BufStream())
 				{
 					Src->Allocator().BufStream()->FlushWrite();
+					// append at the end, wherever a read has left the position
+					this->fAllocator.SetPosition(
+						this->fTotalCount * this->fElmSize);
 					this->fAllocator.BufStream()->CopyFrom(
 						*(Src->Allocator().BufStream()->Stream()),
 						I.Ptr, Count * this->fElmSize);

@@ -639,7 +639,7 @@ namespace CoreArray
 			if ((I > 0) && (this->fTotalCount > 0))
 			{
 				throw ErrArray(
-					"Only the last dimension of a run-length encoded array can be resized.");
+					"Only the dimension along which data are appended can be resized in a run-length encoded array.");
 			}
 			CdAbstractArray::TArrayDim D;
 			this->GetDim(D);
@@ -653,6 +653,7 @@ namespace CoreArray
 		 *  ends inside of is decoded. **/
 		virtual void AppendIter(CdIterator &I, C_Int64 Count)
 		{
+			this->_CheckAppend(Count);
 			if ((Count > 0) && (typeid(*this) == typeid(*I.Handler)) &&
 				(I.Handler != this) && this->fAllocator.BufStream())
 			{

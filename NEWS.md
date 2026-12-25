@@ -13,6 +13,27 @@ CHANGES IN VERSION 1.2.1
     could not be loaded; it is now loaded, and reading its data gives the
     error
   - copying `vl_int` and `vl_uint` arrays in C++ did not work
+  - `gds_set_compression()` right after the data of an array were written
+    (e.g., by `gds_write_data_sub()`), while they were still in the buffer,
+    could damage the data
+  - `gds_set_compression()` on an existing `vl_int` or `vl_uint` array lost
+    the last part of the data, unless every value took one byte
+  - appending data that made the last dimension longer than 2^31-1 saved a
+    wrong dimension; it now gives an error before writing any data, and the
+    errors in appending name the dimension
+  - in C++, resizing, overwriting or appending to a variable-length string
+    array could give wrong or unreadable values, and changing the length of a
+    `vl_int`, `vl_uint` or sparse array could damage its data
+  - in C++, appending an array of at least 65536 elements from another array
+    could write the data at a wrong position, and copying a packed real array
+    (e.g., `packedreal16`) did not keep its offset and scale
+  - `CParallelBase::RunThreads()` ignored the errors in the worker threads,
+    and returned without waiting for them if the calling thread had an error;
+    it now waits for all threads and then throws the first error
+
+* faster reading of a variable-length string array at many positions that are
+  close but not adjacent (e.g., with a selection), according to
+  gdsfmt_v1.50.2
 
 * in the C API, the error for compressed data that cannot be written or read
   says to call `gds_set_compression(node, "")` or `gds_finalize(node)` first;

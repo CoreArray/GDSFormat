@@ -55,23 +55,43 @@ bool CdVarLenIndex::Lookup(C_Int64 Index, C_Int64 &OutIndex, SIZE64 &OutPos) con
 	C_Int64 avail = fStream->GetSize() / GDS_POS_SIZE;
 	if (i > avail) i = avail;
 	if (i < 1) return false;
-	fStream->SetPosition((i-1)*GDS_POS_SIZE);
-	TdGDSPos pos;
-	BYTE_LE<CdStream>(fStream) >> pos;
-	OutIndex = i * STRIDE;
-	OutPos = pos;
-	return true;
+	for (; i >= 1; i--)
+	{
+		fStream->SetPosition((i-1)*GDS_POS_SIZE);
+		TdGDSPos pos;
+		BYTE_LE<CdStream>(fStream) >> pos;
+		// an element takes at least one byte, so a smaller offset is a gap
+		// left by an earlier version (see Store)
+		if (SIZE64(pos) >= i * STRIDE)
+		{
+			OutIndex = i * STRIDE;
+			OutPos = pos;
+			return true;
+		}
+	}
+	return false;
 }
 
 void CdVarLenIndex::Store(C_Int64 Index, SIZE64 Pos)
 {
 	if (!fStream || (Index < STRIDE)) return;
 	SIZE64 at = (Index / STRIDE - 1) * GDS_POS_SIZE;
+	// never leave a gap: the table can be shorter than the data (e.g., data
+	// written by a version without the table), and it then stays as it is
+	if (at > fStream->GetSize()) return;
 	// grow first: CdBlockStream refuses a seek past its end
 	if (fStream->GetSize() < at + GDS_POS_SIZE)
 		fStream->SetSize(at + GDS_POS_SIZE);
 	fStream->SetPosition(at);
 	BYTE_LE<CdStream>(fStream) << TdGDSPos(Pos);
+}
+
+void CdVarLenIndex::StoreFixed(C_Int64 Index, C_Int64 Cnt, SIZE64 Pos,
+	ssize_t ElmSize)
+{
+	if (!fStream) return;
+	for (C_Int64 t = (Index/STRIDE + 1)*STRIDE; t <= Index + Cnt; t += STRIDE)
+		Store(t, Pos + (t - Index)*ElmSize);
 }
 
 void CdVarLenIndex::Shift(C_Int64 Index, SIZE64 Delta)
@@ -86,6 +106,7 @@ void CdVarLenIndex::Shift(C_Int64 Index, SIZE64 Delta)
 		fStream->SetPosition(at);
 		TdGDSPos pos;
 		BYTE_LE<CdStream>(fStream) >> pos;
+		if (SIZE64(pos) < i * STRIDE) continue;  // a gap, see Lookup
 		fStream->SetPosition(at);
 		BYTE_LE<CdStream>(fStream) << TdGDSPos(SIZE64(pos) + Delta);
 	}
@@ -533,6 +554,8 @@ CdAbstractArray::~CdAbstractArray()
 
 void CdAbstractArray::Assign(CdGDSObj &Source, bool Full)
 {
+	// nothing to do; going on would empty the array before reading it
+	if (&Source == this) return;
 	if (dynamic_cast<CdContainer*>(&Source))
 	{
 		CdContainer &Array = *static_cast<CdContainer*>(&Source);
@@ -932,6 +955,10 @@ static const char *ERR_INV_DIM_INDEX = "%s: Invalid index of dimentions (%d).";
 static const char *ERR_DIM_INDEX     = "Invalid dimension index.";
 static const char *ERR_DIM_INDEX_VAL = "Invalid %d-th dimension size: %d.";
 static const char *ERR_APPEND_SV     = "Invalid 'InSV' in 'CdAllocArray::Append'.";
+static const char *ERR_APPEND_LEN    =
+	"Too many elements to append: the length of the dimension along which data are appended should not be greater than %d.";
+static const char *ERR_SETDLEN_VARLEN =
+	"Only the dimension along which data are appended can be resized, since the elements are of variable length.";
 static const char *ERR_PACKED_MODE   = "Invalid packed/compression method '%s'.";
 static const char *ERR_SETELMSIZE    = "CdAllocArray::SetElmSize, Invalid parameter.";
 static const char *ERR_TOT_OVERFLOW  = "%s: total element count overflows C_Int64 (dim %d: %d).";
@@ -1019,6 +1046,11 @@ void CdAllocArray::ResetDim(const C_Int32 DimLen[], int DCnt)
 	C_Int64 TotCnt = 1;
 	for (int i=0; i < DCnt; i++)
 		TotCnt = CheckedMulDim(TotCnt, DimLen[i], "CdAllocArray::ResetDim", i);
+
+	// compressed data cannot be changed: fail before anything is modified
+	if ((TotCnt != fTotalCount) && fPipeInfo && fAllocator.BufStream() &&
+			!fPipeInfo->WriteMode(*fAllocator.BufStream()))
+		throw ErrAllocWrite();
 
 	if (TotCnt > fTotalCount)
 	{
@@ -1154,6 +1186,7 @@ CdIterator CdAllocArray::Iterator(const C_Int32 DimIndex[])
 {
 	_CheckRange(DimIndex);
 	CdIterator it;
+	it.Allocator = &fAllocator;
 	it.Handler = this;
 	it.Ptr = _IndexPtr(DimIndex);
 	return it;
@@ -1236,6 +1269,10 @@ void CdAllocArray::SetPackedMode(const char *Mode)
 		if ((fTotalCount>0) && (vAllocStream!=NULL) && (fGDSStream!=NULL))
 		{
 			Synchronize();
+			// Synchronize() may have nothing to update, but the data still in
+			// the buffer have to be written now: 'fAllocator' is replaced
+			// below, which would write them over the new data
+			if (fAllocator.BufStream()) fAllocator.BufStream()->FlushWrite();
 
 			if (fPipeInfo) delete fPipeInfo;
 			fPipeInfo = dStreamPipeMgr.Match(*this, Mode);
@@ -1398,6 +1435,7 @@ const void *CdAllocArray::Append(const void *Buffer, ssize_t Cnt, C_SVType InSV)
 {
 	if (Cnt <= 0) return Buffer;
 	if (!COREARRAY_SV_VALID(InSV)) throw ErrArray(ERR_APPEND_SV);
+	_CheckAppend(Cnt);
 
 	// writing
 	_SetLargeBuffer();
@@ -1421,14 +1459,19 @@ const void *CdAllocArray::Append(const void *Buffer, ssize_t Cnt, C_SVType InSV)
 
 void CdAllocArray::AppendIter(CdIterator &I, C_Int64 Count)
 {
+	_CheckAppend(Count);
 	if (Count >= 65536)
 	{
-		if ((typeid(*this) == typeid(*I.Handler)) && this->IsPrimitive())
+		// a container cannot be both ends of a stream copy
+		if ((typeid(*this) == typeid(*I.Handler)) && this->IsPrimitive() &&
+			(I.Handler != this))
 		{
 			if (fAllocator.BufStream())
 			{
 				CdAllocArray *Src = (CdAllocArray *)I.Handler;
 				Src->fAllocator.BufStream()->FlushWrite();
+				// append at the end, wherever a read has left the position
+				fAllocator.SetPosition(fTotalCount*fElmSize);
 				fAllocator.BufStream()->CopyFrom(
 					*(Src->fAllocator.BufStream()->Stream()),
 					I.Ptr, Count*fElmSize);
@@ -1550,6 +1593,27 @@ void CdAllocArray::_CheckSetDLen(int I, C_Int32 Value)
 		throw ErrArray(ERR_DIM_INDEX_VAL, I, Value);
 	if ((Value == 0) && (I > 0))
 		throw ErrArray(ERR_DIM_INDEX_VAL, I, Value);
+}
+
+void CdAllocArray::_SetDLenVarLen(int I, C_Int32 Value)
+{
+	_CheckSetDLen(I, Value);
+	if (fDimension[I].DimLen == Value) return;
+	if ((I > 0) && (fTotalCount > 0))
+		throw ErrArray(ERR_SETDLEN_VARLEN);
+	TArrayDim D;
+	GetDim(D);
+	D[I] = Value;
+	ResetDim(D, DimCnt());
+}
+
+void CdAllocArray::_CheckAppendLen(C_Int64 Cnt) const
+{
+	// the length of each dimension is a 32-bit integer in memory and in file
+	const C_Int32 MaxLen = TdTraits<C_Int32>::Max();
+	const SIZE64 n = fDimension.front().DimElmCnt;
+	if ((n > 0) && ((fTotalCount + Cnt) / n > MaxLen))
+		throw ErrArray(ERR_APPEND_LEN, (int)MaxLen);
 }
 
 SIZE64 CdAllocArray::_IndexPtr(const C_Int32 DimI[])

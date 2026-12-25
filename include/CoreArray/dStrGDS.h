@@ -414,6 +414,7 @@ namespace CoreArray
 		**/
 		virtual void AppendIter(CdIterator &I, C_Int64 Count)
 		{
+			this->_CheckAppend(Count);
 			if ((Count > 0) && (typeid(*this) == typeid(*I.Handler)))
 			{
 				CdCString<TYPE> *Src = static_cast< CdCString<TYPE>* >(I.Handler);
@@ -432,10 +433,24 @@ namespace CoreArray
 					} else
 						pE = Src->_TotalSize;
 
-					// copy the block to the end of this container
+					// Copy the block to the end of this container. A large block
+					// is copied between the underlying streams, which move whole
+					// compressed blocks over unchanged when both containers use
+					// the same random-access compression. A small one is
+					// compressed again, so that appending many small containers
+					// does not leave as many small compressed blocks behind.
+					// A source still being compressed cannot be read back, and
+					// is left to CopyTo to report that.
 					this->_SetLargeBuffer();
 					DstBuf->SetPosition(this->_TotalSize);
-					Src->fAllocator.CopyTo(*DstBuf, pS, pE - pS);
+					CdBufStream *SrcBuf = Src->fAllocator.BufStream();
+					if ((Count >= 65536) && !(Src->PipeInfo() &&
+						Src->PipeInfo()->WriteMode(*SrcBuf)))
+					{
+						SrcBuf->FlushWrite();
+						DstBuf->CopyFrom(*SrcBuf->Stream(), pS, pE - pS);
+					} else
+						Src->fAllocator.CopyTo(*DstBuf, pS, pE - pS);
 
 					// Carry the checkpoints over. Appended element
 					// fTotalCount+k is source element Idx+k, and the two lie a
@@ -468,9 +483,10 @@ namespace CoreArray
 						this->fNeedUpdate = true;
 					}
 
-					// CopyTo leaves the source stream at the end of the block;
-					// _Find_Position only re-seeks when the index moves, so the
-					// source cursor has to be left consistent with it here
+					// the copy and the checkpoint lookups leave the source stream
+					// away from the end of the block; _Find_Position only
+					// re-seeks when the index moves, so the source cursor has to
+					// be left consistent with it here
 					Src->_ActualPosition = pE;
 					Src->_CurrentIndex = IdxEnd;
 					Src->fAllocator.SetPosition(pE);
@@ -500,41 +516,53 @@ namespace CoreArray
 		/// indexing object
 		CdStreamIndex fIndexing;
 
-		/// initialize n array
+		/// the size in byte of an empty string: a null character
+		static const ssize_t EMPTY_SIZE = sizeof(TYPE);
+
+		/// append n empty strings
 		virtual void IterInit(CdIterator &I, SIZE64 n)
 		{
-			if ((I.Ptr == this->fTotalCount) && (n > 0))
+			const C_Int64 Idx = I.Ptr / sizeof(TYPE);
+			if ((Idx == this->fTotalCount) && (n > 0))
 			{
-				this->fAllocator.ZeroFill(this->_TotalSize, n);
-				this->_TotalSize += n;
-			}
-		}
-
-		/// finalize n array
-		virtual void IterDone(CdIterator &I, SIZE64 n)
-		{
-			if ((I.Ptr + n) == this->fTotalCount)
-			{
-				_Find_Position(I.Ptr);
-				this->_TotalSize = this->_ActualPosition;
-				// the data past I.Ptr is going away; the checkpoints beyond it
-				// would otherwise still be counted by the stream size
-				fPersistIndex.Truncate(I.Ptr);
+				this->fAllocator.ZeroFill(this->_TotalSize, n * EMPTY_SIZE);
+				fPersistIndex.StoreFixed(Idx, n, this->_TotalSize, EMPTY_SIZE);
+				this->_TotalSize += n * EMPTY_SIZE;
+				_SetCursorEnd(Idx + n);
 				this->fNeedUpdate = true;
 			}
 		}
 
-		/// offset the iterator
-		virtual void IterOffset(CdIterator &I, SIZE64 val)
+		/// remove the last n elements
+		virtual void IterDone(CdIterator &I, SIZE64 n)
 		{
-			I.Ptr += val;
+			const C_Int64 Idx = I.Ptr / sizeof(TYPE);
+			if ((Idx + n) == this->fTotalCount)
+			{
+				_Find_Position(Idx);
+				this->_TotalSize = this->_ActualPosition;
+				// the data past Idx is going away; the checkpoints beyond it
+				// would otherwise still be counted by the stream size
+				fPersistIndex.Truncate(Idx);
+				_SetCursorEnd(Idx);
+				this->fNeedUpdate = true;
+			}
+		}
+
+		/// the array has Count elements now, and the cursor is at the end
+		void _SetCursorEnd(C_Int64 Count)
+		{
+			this->_ActualPosition = this->_TotalSize;
+			this->_CurrentIndex = Count;
+			fIndexing.Reset(Count);
 		}
 
 		virtual SIZE64 AllocSize(C_Int64 Num)
 		{
 			if (Num >= this->fTotalCount)
 			{
-				return this->_TotalSize + (Num - this->fTotalCount);
+				return this->_TotalSize +
+					(Num - this->fTotalCount) * EMPTY_SIZE;
 			} else if (Num > 0)
 			{
 				_Find_Position(Num);
@@ -689,9 +717,12 @@ namespace CoreArray
 				fIndexing.Set(Index, this->_CurrentIndex, this->_ActualPosition);
 				// the on-disk table can start closer than either the cursor or
 				// the in-memory index -- notably just after the file is opened,
-				// when the latter holds nothing but element zero
+				// when the latter holds nothing but element zero; it is read only
+				// if a checkpoint lies between the cursor and Index (STRIDE is a
+				// power of 2, so the divisions are compiled to bit shifts)
 				C_Int64 pi; SIZE64 pp;
-				if (fPersistIndex.Lookup(Index, pi, pp))
+				if ((Index / CdVarLenIndex::STRIDE > this->_CurrentIndex / CdVarLenIndex::STRIDE) &&
+					fPersistIndex.Lookup(Index, pi, pp))
 				{
 					if (pi > this->_CurrentIndex)
 					{
@@ -703,6 +734,9 @@ namespace CoreArray
 				BYTE_LE<CdAllocator> ss(this->fAllocator);
 				ss.SetPosition(this->_ActualPosition);
 				while (this->_CurrentIndex < Index) _SkipString();
+			} else {
+				// fIndexing may have been reset since the cursor was set
+				fIndexing.Reposition(Index);
 			}
 		}
 	};
@@ -769,6 +803,15 @@ namespace CoreArray
 					IT->_WriteString(VAL_CONVERT(StrType, MEM_TYPE, *p++));
 				else
 					IT->_AppendString(VAL_CONVERT(StrType, MEM_TYPE, *p++));
+			}
+			// shorter strings leave unused bytes at the end, which would be
+			// taken as data when the node is loaded again
+			if ((Idx < IT->fTotalCount) &&
+				(IT->fAllocator.GetSize() > IT->_TotalSize))
+			{
+				IT->fAllocator.SetSize(IT->_TotalSize);
+				// keep the position of the cursor
+				IT->fAllocator.SetPosition(IT->_ActualPosition);
 			}
 			return p;
 		}
@@ -904,6 +947,7 @@ namespace CoreArray
 		**/
 		virtual void AppendIter(CdIterator &I, C_Int64 Count)
 		{
+			this->_CheckAppend(Count);
 			if ((Count > 0) && (typeid(*this) == typeid(*I.Handler)))
 			{
 				CdString<TYPE> *Src = static_cast< CdString<TYPE>* >(I.Handler);
@@ -922,10 +966,24 @@ namespace CoreArray
 					} else
 						pE = Src->_TotalSize;
 
-					// copy the block to the end of this container
+					// Copy the block to the end of this container. A large block
+					// is copied between the underlying streams, which move whole
+					// compressed blocks over unchanged when both containers use
+					// the same random-access compression. A small one is
+					// compressed again, so that appending many small containers
+					// does not leave as many small compressed blocks behind.
+					// A source still being compressed cannot be read back, and
+					// is left to CopyTo to report that.
 					this->_SetLargeBuffer();
 					DstBuf->SetPosition(this->_TotalSize);
-					Src->fAllocator.CopyTo(*DstBuf, pS, pE - pS);
+					CdBufStream *SrcBuf = Src->fAllocator.BufStream();
+					if ((Count >= 65536) && !(Src->PipeInfo() &&
+						Src->PipeInfo()->WriteMode(*SrcBuf)))
+					{
+						SrcBuf->FlushWrite();
+						DstBuf->CopyFrom(*SrcBuf->Stream(), pS, pE - pS);
+					} else
+						Src->fAllocator.CopyTo(*DstBuf, pS, pE - pS);
 
 					// Carry the checkpoints over. Appended element
 					// fTotalCount+k is source element Idx+k, and the two lie a
@@ -958,9 +1016,10 @@ namespace CoreArray
 						this->fNeedUpdate = true;
 					}
 
-					// CopyTo leaves the source stream at the end of the block;
-					// _Find_Position only re-seeks when the index moves, so the
-					// source cursor has to be left consistent with it here
+					// the copy and the checkpoint lookups leave the source stream
+					// away from the end of the block; _Find_Position only
+					// re-seeks when the index moves, so the source cursor has to
+					// be left consistent with it here
 					Src->_ActualPosition = pE;
 					Src->_CurrentIndex = IdxEnd;
 					Src->fAllocator.SetPosition(pE);
@@ -990,41 +1049,53 @@ namespace CoreArray
 		/// indexing object
 		CdStreamIndex fIndexing;
 
-		/// initialize n array
+		/// the size in byte of an empty string: a length of zero
+		static const ssize_t EMPTY_SIZE = 1;
+
+		/// append n empty strings
 		virtual void IterInit(CdIterator &I, SIZE64 n)
 		{
-			if ((I.Ptr == this->fTotalCount) && (n > 0))
+			const C_Int64 Idx = I.Ptr / sizeof(TYPE);
+			if ((Idx == this->fTotalCount) && (n > 0))
 			{
-				this->fAllocator.ZeroFill(this->_TotalSize, n);
-				this->_TotalSize += n;
-			}
-		}
-
-		/// finalize n array
-		virtual void IterDone(CdIterator &I, SIZE64 n)
-		{
-			if ((I.Ptr + n) == this->fTotalCount)
-			{
-				_Find_Position(I.Ptr);
-				this->_TotalSize = this->_ActualPosition;
-				// the data past I.Ptr is going away; the checkpoints beyond it
-				// would otherwise still be counted by the stream size
-				fPersistIndex.Truncate(I.Ptr);
+				this->fAllocator.ZeroFill(this->_TotalSize, n * EMPTY_SIZE);
+				fPersistIndex.StoreFixed(Idx, n, this->_TotalSize, EMPTY_SIZE);
+				this->_TotalSize += n * EMPTY_SIZE;
+				_SetCursorEnd(Idx + n);
 				this->fNeedUpdate = true;
 			}
 		}
 
-		/// offset the iterator
-		virtual void IterOffset(CdIterator &I, SIZE64 val)
+		/// remove the last n elements
+		virtual void IterDone(CdIterator &I, SIZE64 n)
 		{
-			I.Ptr += val;
+			const C_Int64 Idx = I.Ptr / sizeof(TYPE);
+			if ((Idx + n) == this->fTotalCount)
+			{
+				_Find_Position(Idx);
+				this->_TotalSize = this->_ActualPosition;
+				// the data past Idx is going away; the checkpoints beyond it
+				// would otherwise still be counted by the stream size
+				fPersistIndex.Truncate(Idx);
+				_SetCursorEnd(Idx);
+				this->fNeedUpdate = true;
+			}
+		}
+
+		/// the array has Count elements now, and the cursor is at the end
+		void _SetCursorEnd(C_Int64 Count)
+		{
+			this->_ActualPosition = this->_TotalSize;
+			this->_CurrentIndex = Count;
+			fIndexing.Reset(Count);
 		}
 
 		virtual SIZE64 AllocSize(C_Int64 Num)
 		{
 			if (Num >= this->fTotalCount)
 			{
-				return this->_TotalSize + (Num - this->fTotalCount);
+				return this->_TotalSize +
+					(Num - this->fTotalCount) * EMPTY_SIZE;
 			} else if (Num > 0)
 			{
 				_Find_Position(Num);
@@ -1230,9 +1301,12 @@ namespace CoreArray
 				fIndexing.Set(Index, this->_CurrentIndex, this->_ActualPosition);
 				// the on-disk table can start closer than either the cursor or
 				// the in-memory index -- notably just after the file is opened,
-				// when the latter holds nothing but element zero
+				// when the latter holds nothing but element zero; it is read only
+				// if a checkpoint lies between the cursor and Index (STRIDE is a
+				// power of 2, so the divisions are compiled to bit shifts)
 				C_Int64 pi; SIZE64 pp;
-				if (fPersistIndex.Lookup(Index, pi, pp))
+				if ((Index / CdVarLenIndex::STRIDE > this->_CurrentIndex / CdVarLenIndex::STRIDE) &&
+					fPersistIndex.Lookup(Index, pi, pp))
 				{
 					if (pi > this->_CurrentIndex)
 					{
@@ -1243,6 +1317,9 @@ namespace CoreArray
 				}
 				this->fAllocator.SetPosition(this->_ActualPosition);
 				while (this->_CurrentIndex < Index) _SkipString();
+			} else {
+				// fIndexing may have been reset since the cursor was set
+				fIndexing.Reposition(Index);
 			}
 		}
 	};
@@ -1310,6 +1387,15 @@ namespace CoreArray
 					IT->_WriteString(VAL_CONVERT(StrType, MEM_TYPE, *p++));
 				else
 					IT->_AppendString(VAL_CONVERT(StrType, MEM_TYPE, *p++));
+			}
+			// shorter strings leave unused bytes at the end, which would be
+			// taken as data when the node is loaded again
+			if ((Idx < IT->fTotalCount) &&
+				(IT->fAllocator.GetSize() > IT->_TotalSize))
+			{
+				IT->fAllocator.SetSize(IT->_TotalSize);
+				// keep the position of the cursor
+				IT->fAllocator.SetPosition(IT->_ActualPosition);
 			}
 			return p;
 		}
