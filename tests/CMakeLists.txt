@@ -32,6 +32,7 @@ corearray_test_program(smoke_test ${COREARRAY_EXAMPLES}/smoke_test.cpp)
 corearray_test_program(read_sample_files read_sample_files.c)
 corearray_test_program(compression compression.c)
 corearray_test_program(reopen reopen.c)
+corearray_test_program(vlint vlint.cpp)
 corearray_test_program(build_config build_config.c)
 
 if(COREARRAY_WITH_CLOUD)
@@ -47,6 +48,7 @@ corearray_add_test(capi_ext2 $<TARGET_FILE:capi_ext2>)
 corearray_add_test(smoke_test $<TARGET_FILE:smoke_test>)
 corearray_add_test(compression $<TARGET_FILE:compression>)
 corearray_add_test(reopen $<TARGET_FILE:reopen>)
+corearray_add_test(vlint $<TARGET_FILE:vlint>)
 corearray_add_test(read_sample_files $<TARGET_FILE:read_sample_files>
     ${COREARRAY_EXAMPLES}/data/CEU_Exon.gds ${COREARRAY_EXAMPLES}/data/hapmap_geno.gds)
 

@@ -1,5 +1,5 @@
-/* Changes to compressed arrays after a GDS file is opened again, and arrays
- * whose compressed data are damaged (the bugs fixed in gdsfmt 1.50.2):
+/* Changes to compressed arrays after a GDS file is opened again, and damaged
+ * arrays (the bugs fixed in gdsfmt 1.50.2 and 1.50.3):
  *
  *   1. gds_set_compression() on an array with no element saves the new method
  *      in the file, also when the array had another method before;
@@ -10,7 +10,10 @@
  *      written or read, or when the file is read-only);
  *   3. an array whose compressed data cannot be decoded is still loaded,
  *      reading it gives the error, the other arrays are not affected, and it
- *      can be deleted.
+ *      can be deleted;
+ *   4. an array whose description is damaged gives the error when it is
+ *      loaded, and then is a node that can be deleted but not changed: the
+ *      C API refuses its attributes, which would make closing the file fail.
  *
  *   ./reopen */
 #include <corearray.h>
@@ -153,8 +156,10 @@ static void append_compressed(void)
     remove(fn);
 }
 
-/* overwrite the first occurrence of `magic` in the file; 0 if not found */
-static int damage(const char *fn, const char *magic, size_t len)
+/* replace the first occurrence of `from` in the file by `to`, both of `len`
+ * bytes; 0 if not found */
+static int replace_first(const char *fn, const void *from, const void *to,
+    size_t len)
 {
     FILE *fp = fopen(fn, "r+b");
     if (!fp) return 0;
@@ -165,16 +170,37 @@ static int damage(const char *fn, const char *magic, size_t len)
     int found = 0;
     if (fread(buf, 1, (size_t)size, fp) == (size_t)size) {
         for (long i = 0; i + (long)len <= size; i++)
-            if (memcmp(buf + i, magic, len) == 0) {
+            if (memcmp(buf + i, from, len) == 0) {
                 fseek(fp, i, SEEK_SET);
-                for (size_t k = 0; k < len; k++) fputc('X', fp);
-                found = 1;
+                found = fwrite(to, 1, len, fp) == len;
                 break;
             }
     }
     free(buf);
     fclose(fp);
     return found;
+}
+
+/* overwrite the first occurrence of `magic` in the file; 0 if not found */
+static int damage(const char *fn, const char *magic, size_t len)
+{
+    return replace_first(fn, magic, "XXXXXXXX", len);
+}
+
+/* a class name as stored in a GDS file: its length, then 7 bits a character
+ * (CdWriter::WriteClassName()); returns the number of bytes */
+static size_t class_name(const char *name, unsigned char *out)
+{
+    size_t n = strlen(name), nb = 0;
+    unsigned bits = 0, nbits = 0;
+    out[nb++] = (unsigned char)n;
+    for (size_t i = 0; i < n; i++) {
+        bits |= (unsigned)(name[i] & 0x7F) << nbits;
+        for (nbits += 7; nbits >= 8; nbits -= 8, bits >>= 8)
+            out[nb++] = (unsigned char)(bits & 0xFF);
+    }
+    if (nbits > 0) out[nb++] = (unsigned char)(bits & 0xFF);
+    return nb;
 }
 
 static void damaged_compressed(void)
@@ -225,6 +251,60 @@ static void damaged_compressed(void)
     remove(fn);
 }
 
+static void damaged_description(void)
+{
+    const char *fn = "reopen_desc.gds";
+
+    gds_file_t *f = gds_open(fn, GDS_CREATE);
+    CHECK(f, "create %s", fn);
+    if (!f) return;
+    gds_node_t *a = gds_add_array(gds_root(f), "bad", "int32");
+    CHECK(a && gds_append(a, data, N, GDS_SV_INT32) == 0, "write bad");
+    a = gds_add_array(gds_root(f), "good", "int16");
+    CHECK(a && gds_append(a, data, N, GDS_SV_INT32) == 0, "write good");
+    CHECK(gds_close(f) == 0, "close %s", fn);
+
+    /* the class of "bad" becomes one that does not exist */
+    unsigned char from[16], to[16];
+    size_t len = class_name("dInt32", from);
+    class_name("dQnt32", to);
+    CHECK(replace_first(fn, from, to, len), "find the class of bad in %s", fn);
+
+    f = gds_open(fn, GDS_READWRITE);
+    CHECK(f, "open the damaged %s for writing", fn);
+    if (!f) return;
+    gds_node_t *root = gds_root(f);
+    CHECK(gds_num_child(root) == 2, "two nodes");
+    a = gds_child_by_name(root, "bad");
+    CHECK(a == NULL && strstr(gds_last_error(), "dQnt32") != NULL,
+        "loading the damaged node should give the error");
+    a = gds_child_by_name(root, "bad");   /* then a node of unknown type */
+    CHECK(a != NULL, "the damaged node, accessed again");
+    CHECK(a && gds_attr_set_int(a, "x", 1) != 0 &&
+        strstr(gds_last_error(), "could not be loaded") != NULL,
+        "an attribute of the damaged node should be refused");
+    CHECK(a && gds_read_data(a, got, N, GDS_SV_INT32) != 0,
+        "reading the damaged node should fail");
+    CHECK(check_array(root, "good", N, N), "read good");
+    CHECK(gds_close(f) == 0, "close the damaged %s", fn);
+
+    f = gds_open(fn, GDS_READWRITE);
+    CHECK(f, "open the damaged %s for writing", fn);
+    if (!f) return;
+    a = gds_child_by_name(gds_root(f), "bad");
+    if (!a) a = gds_child_by_name(gds_root(f), "bad");
+    CHECK(a && gds_delete_node(a) == 0, "delete the damaged node");
+    CHECK(gds_close(f) == 0, "close %s", fn);
+
+    f = gds_open(fn, GDS_READ);
+    CHECK(f, "open %s", fn);
+    if (!f) return;
+    CHECK(gds_node_exists(gds_root(f), "bad") == 0, "bad is deleted");
+    CHECK(check_array(gds_root(f), "good", N, N), "read good after deleting bad");
+    CHECK(gds_close(f) == 0, "close %s", fn);
+    remove(fn);
+}
+
 int main(void)
 {
     uint32_t x = 2026;
@@ -239,6 +319,8 @@ int main(void)
     append_compressed();
     printf("an array with damaged compressed data\n");
     damaged_compressed();
+    printf("an array with a damaged description\n");
+    damaged_description();
 
     if (failed) { printf("%d check(s) failed\n", failed); return 1; }
     printf("OK\n");
