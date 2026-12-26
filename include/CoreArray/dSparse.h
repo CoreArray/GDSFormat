@@ -362,6 +362,18 @@ namespace CoreArray
 		vector<C_Int64> fArrayIndex;  ///< array indices in fIndexingStream
 		C_Int64 fNumZero;    ///< the number of remaining zeros
 
+		/// the cursor goes back to the beginning unless the reading finishes
+		/** If the reading fails, the cursor stops in the damaged data, and the
+		 *  records before it may be damaged as well. **/
+		struct TReadGuard
+		{
+			CdSpExStruct &Obj;
+			bool Finished;
+			TReadGuard(CdSpExStruct &obj): Obj(obj), Finished(false) { }
+			~TReadGuard()
+				{ if (!Finished) Obj.fCurIndex = Obj.fCurStreamPosition = 0; }
+		};
+
 		/// loading function for serialization
 		void SpLoad(CdReader &Reader, CdBlockStream *GDSStream,
 			CdPipeMgrItem *PipeInfo, CdAllocator &Allocator);
@@ -398,7 +410,10 @@ namespace CoreArray
 		/// constructor
 		CdSpArray(): CdArray<SP_TYPE>(1), CdSpExStruct(sizeof(ElmTypeEx)) { }
 		/// destructor
-		virtual ~CdSpArray() { SpWriteZero(this->fAllocator); }
+		virtual ~CdSpArray()
+		{
+			try { SpWriteZero(this->fAllocator); } catch (...) { }
+		}
 
     	/// create a new CdSpArray<SP_TYPE> object
 		virtual CdGDSObj *NewObject()
@@ -681,6 +696,7 @@ namespace CoreArray
 				for (; n>0 && !*sel; n--, sel++) I.Ptr++;
 			}
 			int ii = 0;
+			typename CdSpExStruct::TReadGuard Guard(*this);
 			SetStreamPos(I.Ptr);
 			BYTE_LE<CdAllocator> SS(this->fAllocator);
 			while (n > 0)
@@ -749,6 +765,7 @@ namespace CoreArray
 					}
 				}
 			}
+			Guard.Finished = true;
 		}
 	};
 
@@ -769,6 +786,7 @@ namespace CoreArray
 			if (n <= 0) return p;
 			CdSpArray<SP_TYPE> *IT = static_cast<CdSpArray<SP_TYPE>*>(I.Handler);
 			IT->SpWriteZero(IT->fAllocator);
+			typename CdSpArray<SP_TYPE>::TReadGuard Guard(*IT);
 			IT->SetStreamPos(I.Ptr);
 			BYTE_LE<CdAllocator> SS(I.Allocator);
 			while (n > 0)
@@ -795,6 +813,7 @@ namespace CoreArray
 					}
 				}
 			}
+			Guard.Finished = true;
 			return p;
 		}
 
@@ -806,6 +825,7 @@ namespace CoreArray
 			for (; n>0 && !*sel; n--, sel++) I.Ptr++;
 			CdSpArray<SP_TYPE> *IT = static_cast<CdSpArray<SP_TYPE>*>(I.Handler);
 			IT->SpWriteZero(IT->fAllocator);
+			typename CdSpArray<SP_TYPE>::TReadGuard Guard(*IT);
 			IT->SetStreamPos(I.Ptr);
 			BYTE_LE<CdAllocator> SS(I.Allocator);
 			size_t n_zero_fill = 0;
@@ -872,6 +892,7 @@ namespace CoreArray
 					}
 				}
 			}
+			Guard.Finished = true;
 			if (n_zero_fill > 0)
 			{
 				_INTERNAL::SET_ZERO(p, n_zero_fill);

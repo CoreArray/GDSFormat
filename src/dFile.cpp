@@ -26,6 +26,7 @@
 // If not, see <http://www.gnu.org/licenses/>.
 
 #include "dFile.h"
+#include "dStruct.h"
 #include <algorithm>
 #include <climits>
 #include <cerrno>   // ENOENT
@@ -513,6 +514,14 @@ void CdGDSObj::SaveToBlockStream()
 	{
 		CdWriter Writer(fGDSStream, &GDSFile()->Log());
 		SaveStruct(Writer, IsWithClassName());
+		// write what is still in the buffer, since the destructor of 'Writer'
+		// gives no error
+		try {
+			Writer.Storage().Stream->FlushWrite();
+		} catch (...) {
+			fChanged = true;
+			throw;
+		}
 	}
 }
 
@@ -1372,7 +1381,7 @@ void CdGDSFolder::TNode::SetFlagAttr(C_UInt32 val)
 
 CdGDSFolder::~CdGDSFolder()
 {
-    _ClearFolder();
+	try { _ClearFolder(); } catch (...) { }
 }
 
 CdGDSObj *CdGDSFolder::NewObject()
@@ -1541,6 +1550,11 @@ void CdGDSFolder::UnloadObj(int Index)
 		// because the derived vtable has already been unwound.
 		it->Obj->Synchronize();
 		it->Obj->EnsureOwnBlocks();
+		// the destructor gives no error
+		if (dynamic_cast<CdContainer*>(it->Obj))
+			static_cast<CdContainer*>(it->Obj)->CloseWriter();
+		else if (dynamic_cast<CdGDSStreamContainer*>(it->Obj))
+			static_cast<CdGDSStreamContainer*>(it->Obj)->CloseWriter();
 	#ifdef COREARRAY_CODE_DEBUG
 		if (it->Obj->Release() != 0)
 			throw ErrGDSObj(ERR_UNLOAD, (void*)(it->Obj));
@@ -1578,10 +1592,16 @@ void CdGDSFolder::DeleteObj(int Index, bool force)
 
 	if (it->Obj != NULL)
 	{
-		CdBlockStream *stream = it->Obj->fGDSStream;
+		// the IDs of its streams, since the streams may not exist after the
+		// object is released
+		vector<TdGDSBlockID> ID;
+		if (it->Obj->fGDSStream)
+			ID.push_back(it->Obj->fGDSStream->ID());
 
 		vector<const CdBlockStream*> BL;
 		it->Obj->GetOwnBlockStream(BL);
+		for (size_t i=0; i < BL.size(); i++)
+			ID.push_back(BL[i]->ID());
 
 		// check whether it is a folder
 		if (dynamic_cast<CdGDSFolder*>(it->Obj))
@@ -1605,13 +1625,14 @@ void CdGDSFolder::DeleteObj(int Index, bool force)
 
 		if (fGDSStream)
 		{
-			if (stream)
-				fGDSStream->Collection().DeleteBlockStream(stream->ID());
-
-			vector<const CdBlockStream*>::iterator i;
-			for (i=BL.begin(); i != BL.end(); i++)
+			// no error can be given here, since the object has been released;
+			// if the file is damaged, an ID may be used more than once, and
+			// then the stream has been deleted already
+			CdBlockCollection &Collection = fGDSStream->Collection();
+			for (size_t i=0; i < ID.size(); i++)
 			{
-				fGDSStream->Collection().DeleteBlockStream((*i)->ID());
+				if (Collection.HaveID(ID[i]))
+					Collection.DeleteBlockStream(ID[i]);
 			}
 		}
 	}
@@ -1841,20 +1862,22 @@ void CdGDSFolder::Saving(CdWriter &Writer)
 
 void CdGDSFolder::_ClearFolder()
 {
+	bool has_error = false;
 	vector<CdGDSFolder::TNode>::iterator it;
 	for (it = fList.begin(); it != fList.end(); it++)
 	{
 		if (it->Obj)
 		{
-		#ifdef COREARRAY_CODE_DEBUG
-			if (it->Obj->Release() != 0)
-				throw ErrGDSObj(ERR_OBJ_RELEASE, "CdGDSFolder::_ClearFolder");
-		#else
-			it->Obj->Release();
-		#endif
+			if (it->Obj->Release() != 0) has_error = true;
+			it->Obj = NULL;
 		}
 	}
 	fList.clear();
+#ifdef COREARRAY_CODE_DEBUG
+	// after everything is released
+	if (has_error)
+		throw ErrGDSObj(ERR_OBJ_RELEASE, "CdGDSFolder::_ClearFolder");
+#endif
 }
 
 bool CdGDSFolder::_HasName(const UTF8String &Name)
@@ -1890,72 +1913,66 @@ void CdGDSFolder::_LoadItem(TNode &I)
 {
 	static const char *ERR_INVALID_GDS_OBJ =
 		"Invalid GDS object (it should be inherited from CdGDSObj).";
+	static const char *ERR_FOLDER_LOOP =
+		"Invalid GDS node '%s', it is a folder containing itself.";
 
 	if (I.Obj == NULL)
 	{
 		_CheckGDSStream();
 		CdBlockStream *IStream = fGDSStream->Collection()[I.StreamID];
+
+		// a node of a damaged file may be a folder that contains it, and then
+		// the folders have no end
+		for (CdGDSFolder *p = this; p; p = p->fFolder)
+		{
+			if (p->fGDSStream == IStream)
+			{
+				I.Obj = new CdGDSUnknown;
+				I.Obj->fFolder = this;
+				I.Obj->AddRef();
+				throw ErrGDSObj(ERR_FOLDER_LOOP, RawText(I.Name).c_str());
+			}
+		}
+
 		CdReader Reader(IStream, &GDSFile()->Log());
 
+		// a label, a folder, a virtual folder linking to another GDS file, or a
+		// stream container is saved without its class name
+		CdGDSObj *vObj = NULL;
 		if (I.IsFlagType(CdGDSFolder::TNode::FLAG_TYPE_LABEL))
+			vObj = new CdGDSLabel;
+		else if (I.IsFlagType(CdGDSFolder::TNode::FLAG_TYPE_FOLDER))
+			vObj = new CdGDSFolder;
+		else if (I.IsFlagType(CdGDSFolder::TNode::FLAG_TYPE_VIRTUAL_FOLDER))
+			vObj = new CdGDSVirtualFolder;
+		else if (I.IsFlagType(CdGDSFolder::TNode::FLAG_TYPE_STREAM))
+			vObj = new CdGDSStreamContainer;
+
+		if (vObj)
 		{
-			// it is a label
-			CdGDSLabel *vObj = new CdGDSLabel;
 			vObj->fFolder = this;
-			I.Obj = vObj;
-
-			Reader.BeginNameSpace();
-			_INTERNAL::CdObject_LoadStruct(*vObj, Reader, 0x100);
-			Reader.EndStruct();
-
-			/// todo: check
+			// the object holds a reference to its stream from now on, which its
+			// destructor releases even if loading fails and the object is deleted
 			vObj->fGDSStream = IStream;
 			IStream->AddRef();
-
-		} else if (I.IsFlagType(CdGDSFolder::TNode::FLAG_TYPE_FOLDER))
-		{
-			// it is a GDS folder
-			CdGDSFolder *vObj = new CdGDSFolder;
-			vObj->fFolder = this;
 			I.Obj = vObj;
 
-			Reader.BeginNameSpace();
-			vObj->LoadStruct(Reader, COREARRAY_CLASS_VERSION);
-			Reader.EndStruct();
-
-			/// todo: check
-			vObj->fGDSStream = IStream;
-			IStream->AddRef();
-
-		} else if (I.IsFlagType(CdGDSFolder::TNode::FLAG_TYPE_VIRTUAL_FOLDER))
-		{
-			// it is a virtual folder linking to another GDS file
-			CdGDSVirtualFolder *vObj = new CdGDSVirtualFolder;
-			vObj->fFolder = this;
-			I.Obj = vObj;
-
-			Reader.BeginNameSpace();
-			vObj->LoadStruct(Reader, COREARRAY_CLASS_VERSION);
-			Reader.EndStruct();
-
-			/// todo: check
-			vObj->fGDSStream = IStream;
-			IStream->AddRef();
-
-		} else if (I.IsFlagType(CdGDSFolder::TNode::FLAG_TYPE_STREAM))
-		{
-			// it is a stream container
-			CdGDSStreamContainer *vObj = new CdGDSStreamContainer;
-			vObj->fFolder = this;
-			I.Obj = vObj;
-
-			/// todo: check
-			vObj->fGDSStream = IStream;
-			IStream->AddRef();
-
-			Reader.BeginNameSpace();
-			vObj->LoadStruct(Reader, COREARRAY_CLASS_VERSION);
-			Reader.EndStruct();
+			try {
+				Reader.BeginNameSpace();
+				_INTERNAL::CdObject_LoadStruct(*vObj, Reader,
+					COREARRAY_CLASS_VERSION);
+				Reader.EndStruct();
+			}
+			catch (exception &E)
+			{
+				// not a partially loaded object, e.g., a folder without some of
+				// its nodes, which could be saved to the file afterwards
+				delete vObj;
+				I.Obj = new CdGDSUnknown;
+				I.Obj->fFolder = this;
+				I.Obj->AddRef();
+				throw;
+			}
 
 		} else {
 			// it is a class object
@@ -1990,23 +2007,34 @@ void CdGDSFolder::_LoadItem(TNode &I)
 
 void CdGDSFolder::_UpdateAll()
 {
-	if (fChanged)
-		SaveToBlockStream();
+	// an error of a node does not prevent the others from being saved
+	string err_msg;
+	try {
+		if (fChanged) SaveToBlockStream();
+	} catch (exception &E) {
+		err_msg = E.what();
+	}
 
 	vector<CdGDSFolder::TNode>::iterator it;
 	for (it = fList.begin(); it != fList.end(); it++)
 	{
 		if (it->Obj)
 		{
-			if (dynamic_cast<CdGDSFolder*>(it->Obj))
-			{
-				static_cast<CdGDSFolder*>(it->Obj)->_UpdateAll();
-			} else {
-				it->Obj->Synchronize();
-				it->Obj->EnsureOwnBlocks();
+			try {
+				if (dynamic_cast<CdGDSFolder*>(it->Obj))
+				{
+					static_cast<CdGDSFolder*>(it->Obj)->_UpdateAll();
+				} else {
+					it->Obj->Synchronize();
+					it->Obj->EnsureOwnBlocks();
+				}
+			} catch (exception &E) {
+				if (err_msg.empty()) err_msg = E.what();
 			}
 		}
 	}
+
+	if (!err_msg.empty()) throw ErrGDSObj(err_msg);
 }
 
 vector<CdGDSFolder::TNode>::iterator CdGDSFolder::FindObj(CdGDSObj *Obj)
@@ -2096,8 +2124,20 @@ bool CdGDSVirtualFolder::IsLoaded(bool Silent)
 		fn.append(fLinkFileName);
 
 		// open the linking GDS file
-		CdGDSFile *f = new CdGDSFile;
+		CdGDSFile *f = NULL;
 		try {
+			// not a file that this folder is in, directly or via the virtual
+			// folders of other files, otherwise the folders have no end
+			for (CdGDSFile *p = file; p; )
+			{
+				static const char *ERR_LINK_SELF =
+					"The virtual folder links back to the GDS file '%s' containing it.";
+				if (IsSameFile(RawText(fn), RawText(p->FileName())))
+					throw ErrGDSObj(ERR_LINK_SELF, fLinkFileName.c_str());
+				CdGDSVirtualFolder *v = p->fRoot.fVFolder;
+				p = v ? v->GDSFile() : NULL;
+			}
+			f = new CdGDSFile;
 			f->LoadFile(fn.c_str(), file->ReadOnly());
 			f->fRoot.fFolder = fFolder;
 			f->fRoot.fVFolder = this;
@@ -2133,6 +2173,13 @@ void CdGDSVirtualFolder::SetLinkFile(const UTF8String &FileName)
 		{
 			CdGDSFile *file = fLinkFile;
 			fLinkFile = NULL;
+			// the destructor gives no error
+			try {
+				file->CloseFile();
+			} catch (...) {
+				delete file;
+				throw;
+			}
 			delete file;
 		}
 		fLinkFileName = FileName;
@@ -2241,8 +2288,9 @@ int CdGDSVirtualFolder::IndexObj(CdGDSObj *Obj)
 
 bool CdGDSVirtualFolder::HasChild(CdGDSObj *Obj, bool Recursive)
 {
-	_CheckLinked();
-	return fLinkFile->Root().HasChild(Obj, Recursive);
+	// no object exists in the linked file if it has not been opened, so a
+	// virtual folder which can not be opened can still be deleted
+	return fLinkFile && fLinkFile->Root().HasChild(Obj, Recursive);
 }
 
 int CdGDSVirtualFolder::NodeCount()
@@ -2293,7 +2341,8 @@ CdGDSStreamContainer::CdGDSStreamContainer(): CdGDSObjPipe()
 
 CdGDSStreamContainer::~CdGDSStreamContainer()
 {
-	CloseWriter();
+	// CdGDSFile::CloseFile() has done it before to get the error
+	try { CloseWriter(); } catch (...) { }
 	if (fBufStream)
 		fBufStream->Release();
 }
@@ -2691,7 +2740,8 @@ CdGDSFile::CdGDSFile(const char *fn, TdOpenMode Mode):
 
 CdGDSFile::~CdGDSFile()
 {
-	CloseFile();
+	// call CloseFile() before to get the error
+	try { CloseFile(); } catch (...) { }
 	if (fLog) fLog->Release();
 }
 
@@ -2833,6 +2883,7 @@ void CdGDSFile::DuplicateFile(const UTF8String &fn, bool deep, bool sort)
 	{
 		CdGDSFile file(fn, CdGDSFile::dmCreate);
 		file.Root().AssignFolder(Root());
+		file.CloseFile();
 	} else {
 		// Shallow duplicate copies raw block data directly from the backing
 		// stream, so any pending in-memory changes must be flushed first or
@@ -2841,9 +2892,19 @@ void CdGDSFile::DuplicateFile(const UTF8String &fn, bool deep, bool sort)
 		// that case.
 		if (!fReadOnly) SyncFile();
 
+		// remove the incomplete file if there is an error after creating it
+		struct _RemoveFile
+		{
+			const string fn;
+			bool on;
+			_RemoveFile(const string &s): fn(s), on(false) {}
+			~_RemoveFile() { if (on) FileRemove(fn); }
+		} Incomplete(RawText(fn));
+
 		// create a new file
-		TdAutoRef<CdStream> F(new CdFileStream(RawText(fn).c_str(),
+		TdAutoRef<CdFileStream> F(new CdFileStream(RawText(fn).c_str(),
 			CdFileStream::fmCreate));
+		Incomplete.on = true;
 
 		// Save Prefix
 		const size_t L = strlen(GDSFilePrefix());
@@ -2899,11 +2960,15 @@ void CdGDSFile::DuplicateFile(const UTF8String &fn, bool deep, bool sort)
 						info.isFolder = nd.IsFlagType(
 							CdGDSFolder::TNode::FLAG_TYPE_FOLDER);
 						hmap[nd.StreamID] = info;
-						CdGDSObj *obj = Folder.ObjItem(i);
+						// the blocks of a node that can not be loaded are not known
+						// here, but they are still copied, like the blocks no
+						// node claims
+						CdGDSObj *obj = NULL;
+						try { obj = Folder.ObjItem(i); } catch (exception &) { }
 						if (obj)
 						{
 							addOwned(*obj, info.order);
-							if (info.isFolder)
+							if (dynamic_cast<CdGDSFolder*>(obj))
 								enumFolder(*static_cast<CdGDSFolder*>(obj));
 						}
 					}
@@ -3000,6 +3065,11 @@ void CdGDSFile::DuplicateFile(const UTF8String &fn, bool deep, bool sort)
 				sSize << sNext << fBlockList[idx[i]]->ID() << bSize;
 			F->CopyFrom(*fBlockList[idx[i]], 0, -1);
 		}
+
+		// the original file may be replaced by the new one, so there should be
+		// no error in closing it
+		F->Close();
+		Incomplete.on = false;
 	}
 }
 
@@ -3012,11 +3082,54 @@ void CdGDSFile::CloseFile()
 {
 	if (fStream)
 	{
-		SyncFile();
+		// finish writing the data of the nodes in a folder before the nodes are
+		// released, since their destructors give no error
+		struct _FinishNodes
+		{
+			string err_msg;  // the first error
+			void Run(CdGDSFolder &Folder)
+			{
+				vector<CdGDSFolder::TNode>::iterator it;
+				for (it = Folder.fList.begin(); it != Folder.fList.end(); it++)
+				{
+					CdGDSObj *Obj = it->Obj;
+					if (!Obj) continue;
+					try {
+						if (dynamic_cast<CdGDSFolder*>(Obj))
+							Run(*static_cast<CdGDSFolder*>(Obj));
+						else if (dynamic_cast<CdContainer*>(Obj))
+							static_cast<CdContainer*>(Obj)->CloseWriter();
+						else if (dynamic_cast<CdGDSStreamContainer*>(Obj))
+							static_cast<CdGDSStreamContainer*>(Obj)->CloseWriter();
+						else if (dynamic_cast<CdGDSVirtualFolder*>(Obj))
+							static_cast<CdGDSVirtualFolder*>(Obj)->SetLinkFile("");
+					} catch (exception &E) {
+						if (err_msg.empty()) err_msg = E.what();
+					}
+					// what could not be saved is not saved by the destructor,
+					// where the class name is not known any more
+					Obj->fChanged = false;
+				}
+			}
+		};
+
+		// the first error is given after everything is released
+		_FinishNodes Finish;
+		try {
+			SyncFile();
+		} catch (exception &E) {
+			Finish.err_msg = E.what();
+		}
+		Finish.Run(fRoot);
+
 		fFileName.clear();
 		fLog->List().clear();
 		fRoot.Attribute().Clear();
-		fRoot._ClearFolder();
+		try {
+			fRoot._ClearFolder();
+		} catch (exception &E) {
+			if (Finish.err_msg.empty()) Finish.err_msg = E.what();
+		}
 
 		if (fRoot.fGDSStream)
 		{
@@ -3024,7 +3137,13 @@ void CdGDSFile::CloseFile()
 			fRoot.fGDSStream->Release();
 			fRoot.fGDSStream = NULL;
 		}
-		CdBlockCollection::Clear();
+		try {
+			CdBlockCollection::Clear();
+		} catch (exception &E) {
+			if (Finish.err_msg.empty()) Finish.err_msg = E.what();
+		}
+
+		if (!Finish.err_msg.empty()) throw ErrGDSFile(Finish.err_msg);
     }
 }
 

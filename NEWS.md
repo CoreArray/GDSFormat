@@ -1,43 +1,71 @@
 CHANGES IN VERSION 1.2.1
 ========
 
-* update the CoreArray engine according to gdsfmt_v1.50.2, which fixes these
+* update the CoreArray engine according to gdsfmt_v1.50.3, which fixes these
   bugs:
   - `gds_set_compression()` on an array with no element in a file opened
     again did not save the new method, and the data appended later could not
     be read
   - `gds_append()` on compressed data in a file opened again seemed to
     succeed, and then closing the file failed; it now gives an error
-  - closing a file after a node failed to load crashed
-  - a node whose compressed data cannot be decoded (e.g., a damaged header)
-    could not be loaded; it is now loaded, and reading its data gives the
-    error
-  - copying `vl_int` and `vl_uint` arrays in C++ did not work
   - `gds_set_compression()` right after the data of an array were written
     (e.g., by `gds_write_data_sub()`), while they were still in the buffer,
     could damage the data
   - `gds_set_compression()` on an existing `vl_int` or `vl_uint` array lost
     the last part of the data, unless every value took one byte
+  - `gds_read_data_sel()` on a `vl_int` or `vl_uint` array could give wrong
+    values or crash, if some values took 9 bytes or more
   - appending data that made the last dimension longer than 2^31-1 saved a
     wrong dimension; it now gives an error before writing any data, and the
     errors in appending name the dimension
+  - if a file could not be saved when it was closed (e.g., the disk was
+    full), the program was terminated; now the error is given
+  - a virtual folder linking back to its own GDS file is not opened any more
+    (it was opened again and again), and a virtual folder whose linked file
+    does not exist can be deleted
   - in C++, resizing, overwriting or appending to a variable-length string
     array could give wrong or unreadable values, and changing the length of a
     `vl_int`, `vl_uint` or sparse array could damage its data
   - in C++, appending an array of at least 65536 elements from another array
-    could write the data at a wrong position, and copying a packed real array
-    (e.g., `packedreal16`) did not keep its offset and scale
+    could write the data at a wrong position, appending an `LZ4_RA` array to
+    another one could make it unreadable, copying `vl_int` and `vl_uint`
+    arrays did not work, and copying a packed real array (e.g.,
+    `packedreal16`) did not keep its offset and scale
   - `CParallelBase::RunThreads()` ignored the errors in the worker threads,
     and returned without waiting for them if the calling thread had an error;
-    it now waits for all threads and then throws the first error
+    it now waits for all threads and then throws the first error; the program
+    might also crash if a thread could not be created
+
+* damaged GDS files are handled better, according to gdsfmt_v1.50.3:
+  - closing a file crashed after a node failed to load, or with a damaged
+    node or damaged attributes; deleting a node crashed if its data were
+    shared with another node
+  - a node whose compressed data cannot be decoded (e.g., a damaged header)
+    is now loaded, and reading its data gives the error
+  - a folder, label, virtual folder or file node with a damaged description
+    looked empty, and closing the file crashed; now it is a node of unknown
+    type, as an array with a damaged description is
+  - reading damaged compressed data could never return or use a huge amount
+    of memory, a folder containing itself made the traversal of the folders
+    endless, and loading a file with zeros at the end (e.g., after a system
+    crash) never returned when errors were allowed
+  - after a failed reading of a damaged array, its undamaged elements could
+    be read incorrectly without an error
+  - in C++, `CdGDSFile::DuplicateFile()` with sorting failed if a node could
+    not be loaded
 
 * faster reading of a variable-length string array at many positions that are
   close but not adjacent (e.g., with a selection), according to
-  gdsfmt_v1.50.2
+  gdsfmt_v1.50.3
 
-* in the C API, the error for compressed data that cannot be written or read
-  says to call `gds_set_compression(node, "")` or `gds_finalize(node)` first;
-  `gds_append()` and `gds_write_data_sub()` report a file opened read-only
+* in the C API:
+  - the error for compressed data that cannot be written or read says to call
+    `gds_set_compression(node, "")` or `gds_finalize(node)` first
+  - `gds_append()` and `gds_write_data_sub()` report a file opened read-only
+  - `gds_close()` frees the file even if it cannot be saved
+  - `gds_attr_set_int()`, `gds_attr_set_float()` and `gds_attr_set_str()`
+    fail on a node that could not be loaded from the file; before, closing the
+    file failed afterwards
 
 
 CHANGES IN VERSION 1.2.0 (2026-12-12)

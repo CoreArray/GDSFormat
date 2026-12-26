@@ -160,6 +160,8 @@ namespace CoreArray
 			if (n <= 0) return p;
 			CdVL_Int *IT = static_cast<CdVL_Int*>(I.Handler);
 			IT->SetStreamPos(I.Ptr);
+			// the cursor goes back to the beginning if the reading below fails
+			IT->fCurIndex = IT->fCurStreamPosition = 0;
 			C_UInt8 Buf[COREARRAY_ALLOC_FUNC_BUFFER], *pBuf=Buf;
 			for (ssize_t nn=n; nn > 0; )
 			{
@@ -212,6 +214,8 @@ namespace CoreArray
 			for (; n>0 && !*sel; n--, sel++) I.Ptr++;
 			CdVL_Int *IT = static_cast<CdVL_Int*>(I.Handler);
 			IT->SetStreamPos(I.Ptr);
+			// the cursor goes back to the beginning if the reading below fails
+			IT->fCurIndex = IT->fCurStreamPosition = 0;
 			C_UInt8 Buf[COREARRAY_ALLOC_FUNC_BUFFER], *pBuf=Buf;
 			for (ssize_t nn=n; nn > 0; )
 			{
@@ -237,9 +241,12 @@ namespace CoreArray
 						shift += 7;
 						if (shift >= 63)
 						{
-							v |= 0x8000000000000000LL;
-							C_Int64 vv = !(v & 0x01) ? (v >> 1) : ~(v >> 1);
-							*p++ = VAL_CONV_FROM_I64(MEM_TYPE, vv);
+							if (*sel++)
+							{
+								v |= 0x8000000000000000LL;
+								C_Int64 vv = !(v & 0x01) ? (v >> 1) : ~(v >> 1);
+								*p++ = VAL_CONV_FROM_I64(MEM_TYPE, vv);
+							}
 							v = shift = 0;
 							nn --;
 						}
@@ -414,6 +421,8 @@ namespace CoreArray
 			if (n <= 0) return p;
 			CdVL_UInt *IT = static_cast<CdVL_UInt*>(I.Handler);
 			IT->SetStreamPos(I.Ptr);
+			// the cursor goes back to the beginning if the reading below fails
+			IT->fCurIndex = IT->fCurStreamPosition = 0;
 			C_UInt8 Buf[COREARRAY_ALLOC_FUNC_BUFFER], *pBuf=Buf;
 			for (ssize_t nn=n; nn > 0; )
 			{
@@ -463,6 +472,8 @@ namespace CoreArray
 			for (; n>0 && !*sel; n--, sel++) I.Ptr++;
 			CdVL_UInt *IT = static_cast<CdVL_UInt*>(I.Handler);
 			IT->SetStreamPos(I.Ptr);
+			// the cursor goes back to the beginning if the reading below fails
+			IT->fCurIndex = IT->fCurStreamPosition = 0;
 			C_UInt8 Buf[COREARRAY_ALLOC_FUNC_BUFFER], *pBuf=Buf;
 			for (ssize_t nn=n; nn > 0; )
 			{
@@ -485,7 +496,8 @@ namespace CoreArray
 						shift += 7;
 						if (shift >= 63)
 						{
-							*p++ = VAL_CONV_FROM_U64(MEM_TYPE, v | 0x8000000000000000LL);
+							if (*sel++)
+								*p++ = VAL_CONV_FROM_U64(MEM_TYPE, v | 0x8000000000000000LL);
 							v = shift = 0;
 							nn --;
 						}

@@ -531,8 +531,13 @@ CdBufStream::CdBufStream(CdStream *vStream, ssize_t vBufSize): CdRef()
 
 CdBufStream::~CdBufStream()
 {
-	ClearPipe();
-	FlushWrite();
+	// no exception from a destructor, which would terminate the program; call
+	// FlushWrite() before to get the error
+	while (!_PipeItems.empty())
+	{
+		try { PopPipe(); } catch (...) { }
+	}
+	try { FlushWrite(); } catch (...) { }
 	if (_Stream) { _Stream->Release(); _Stream = NULL; }
 	if (_Buffer) { free((void*)_Buffer); _Buffer = NULL; }
 }
@@ -576,8 +581,8 @@ void CdBufStream::ReadData(void *Buf, ssize_t Count)
 		{
 			// save to buffer
 			FlushBuffer();
-			// make it in range
-			_BufStart = (_Position >> BufStreamAlign) << BufStreamAlign;
+			// make it in range, the buffer is empty if the reading below fails
+			_BufEnd = _BufStart = (_Position >> BufStreamAlign) << BufStreamAlign;
 			_Stream->SetPosition(_BufStart);
 			_BufEnd = _BufStart + _Stream->Read(_Buffer, _BufSize);
 		}
@@ -608,8 +613,8 @@ C_UInt8 CdBufStream::R8b()
 	{
 		// save to Buffer
 		FlushBuffer();
-		// make it in range
-		_BufStart = (_Position >> BufStreamAlign) << BufStreamAlign;
+		// make it in range, the buffer is empty if the reading below fails
+		_BufEnd = _BufStart = (_Position >> BufStreamAlign) << BufStreamAlign;
 		_Stream->SetPosition(_BufStart);
 		_BufEnd = _BufStart + _Stream->Read(_Buffer, _BufSize);
 		// check
@@ -806,7 +811,13 @@ void CdBufStream::PopPipe()
 		auto_ptr<CdStreamPipe> FC(_PipeItems[L-1]);
 	#endif
 		_PipeItems.pop_back();
-		FlushBuffer();
+		try {
+			FlushBuffer();
+		} catch (...) {
+			_Stream = FC->FreePipe();
+			_BufEnd = _BufStart = _Position = 0;
+			throw;
+		}
 		_Stream = FC->FreePipe();
 		_BufEnd = _BufStart = _Position = 0;
 	}
