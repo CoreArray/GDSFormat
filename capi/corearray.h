@@ -72,7 +72,8 @@ const char *gds_last_error(void);
 gds_file_t *gds_open(const char *filename, gds_openmode_t mode);
 /* Flush pending writes to disk. Returns 0 / -1. */
 int gds_sync(gds_file_t *file);
-/* Close and free the file (and invalidate all its node handles). 0 / -1. */
+/* Close and free the file (and invalidate all its node handles). 0 / -1.
+ * On error (e.g., the file cannot be saved), the file is still freed. */
 int gds_close(gds_file_t *file);
 /* Root folder of the file. Returns NULL on error. */
 gds_node_t *gds_root(gds_file_t *file);
@@ -304,7 +305,8 @@ int gds_attr_type(gds_node_t *node, const char *name);
 int64_t gds_attr_int(gds_node_t *node, const char *name);
 double  gds_attr_float(gds_node_t *node, const char *name);
 int     gds_attr_str(gds_node_t *node, const char *name, char *buf, int bufsize);
-/* Set (creating if needed) attribute `name` to an int / float / string. 0/-1. */
+/* Set (creating if needed) attribute `name` to an int / float / string. 0/-1.
+ * They fail on a node that could not be loaded from the file. */
 int gds_attr_set_int(gds_node_t *node, const char *name, int64_t value);
 int gds_attr_set_float(gds_node_t *node, const char *name, double value);
 int gds_attr_set_str(gds_node_t *node, const char *name, const char *value);

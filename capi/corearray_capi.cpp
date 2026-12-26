@@ -170,7 +170,14 @@ int gds_close(gds_file_t *file)
     GDS_TRY_INT({
         if (!file) { set_error("file is NULL"); return -1; }
         CdGDSFile *f = as_file(file);
-        f->CloseFile();
+        /* the file is freed even if it cannot be saved (e.g., the disk is
+           full), since the handle cannot be used again */
+        try {
+            f->CloseFile();
+        } catch (...) {
+            delete f;
+            throw;
+        }
         delete f;
         return 0;
     })
@@ -670,6 +677,19 @@ int gds_attr_str(gds_node_t *node, const char *name, char *buf, int bufsize)
     })
 }
 
+/* False, with the error, if the node could not be loaded from the file (e.g.,
+ * its description is damaged): its attributes cannot be saved, and closing
+ * the file would fail. */
+static bool attr_writable(CdGDSObj *o)
+{
+    if (dynamic_cast<CdGDSUnknown *>(o))
+    {
+        set_error("the GDS node could not be loaded from the file");
+        return false;
+    }
+    return true;
+}
+
 /* Get (or create) the attribute slot for writing. */
 static CdAny &attr_slot(CdGDSObj *o, const char *name)
 {
@@ -683,6 +703,7 @@ int gds_attr_set_int(gds_node_t *node, const char *name, int64_t value)
     GDS_TRY_INT({
         if (!node || !name) { set_error("node/name is NULL"); return -1; }
         CdGDSObj *o = as_obj(node);
+        if (!attr_writable(o)) return -1;
         attr_slot(o, name).SetInt64((C_Int64)value);
         o->Attribute().Changed();
         return 0;
@@ -694,6 +715,7 @@ int gds_attr_set_float(gds_node_t *node, const char *name, double value)
     GDS_TRY_INT({
         if (!node || !name) { set_error("node/name is NULL"); return -1; }
         CdGDSObj *o = as_obj(node);
+        if (!attr_writable(o)) return -1;
         attr_slot(o, name).SetFloat64((C_Float64)value);
         o->Attribute().Changed();
         return 0;
@@ -705,6 +727,7 @@ int gds_attr_set_str(gds_node_t *node, const char *name, const char *value)
     GDS_TRY_INT({
         if (!node || !name || !value) { set_error("node/name/value is NULL"); return -1; }
         CdGDSObj *o = as_obj(node);
+        if (!attr_writable(o)) return -1;
         attr_slot(o, name).SetStr8(UTF8String(value));
         o->Attribute().Changed();
         return 0;
