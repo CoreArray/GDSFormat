@@ -70,7 +70,11 @@ const char *gds_last_error(void);
  * opens it from the cloud (anonymous access, default cache) -- equivalent to
  * gds_open_cloud(filename, NULL). Returns NULL on error. */
 gds_file_t *gds_open(const char *filename, gds_openmode_t mode);
-/* Flush pending writes to disk. Returns 0 / -1. */
+/* Flush pending writes to disk. Compressed arrays still being written are
+ * saved too: if the program stops before they are finalized, they keep the
+ * data appended before the last gds_sync(), and more data can still be
+ * appended after it. Calling it often makes compressed data larger, since
+ * the data cannot be compressed together. Returns 0 / -1. */
 int gds_sync(gds_file_t *file);
 /* Close and free the file (and invalidate all its node handles). 0 / -1.
  * On error (e.g., the file cannot be saved), the file is still freed. */
@@ -273,8 +277,10 @@ int gds_delete_node(gds_node_t *node);
  * data already in the node. Then call gds_finalize() before reading it back.
  * So the write sequence is:  add_array -> append... -> set_compression ->
  * finalize. On an array with no element, it sets the method of the data
- * appended later. Mode "" decompresses the data, so that they can be written
- * again. Returns 0/-1. */
+ * appended later. On a compressed array still being written, the writing is
+ * finished first, as by gds_finalize(). Mode "" decompresses the data, so
+ * that they can be written again. On error (e.g., an unknown mode), the data
+ * are kept. Returns 0/-1. */
 int gds_set_compression(gds_node_t *node, const char *mode);
 /* Finalize an array after writing: flush buffers and close the compression
  * stream, switching it from write mode to readable mode. Required after
