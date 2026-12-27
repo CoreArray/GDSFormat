@@ -459,12 +459,24 @@ CdRecodeStream::CdRecodeStream(CdStream &vStream): CdStream()
 	fStream->AddRef();
 	fStreamBase = fStreamPos = vStream.Position();
 	fTotalIn = fTotalOut = 0;
+	fSyncTotalIn = -1;
 }
 
 CdRecodeStream::~CdRecodeStream()
 {
 	if (fStream)
 		fStream->Release();
+}
+
+void CdRecodeStream::SyncData() { }
+
+void CdRecodeStream::BeforeWrite(SIZE64 Size) { }
+
+void CdRecodeStream::WriteSyncEnd()
+{
+	static const C_UInt8 ZERO[4] = { 0, 0, 0, 0 };
+	fStream->WriteData(ZERO, sizeof(ZERO));
+	fStream->SetPosition(fStreamPos);
 }
 
 inline void CdRecodeStream::UpdateStreamPosition()
@@ -768,6 +780,8 @@ CdRA_Write::CdRA_Write(CdRecodeStream *owner, TBlockSize bs):
 	fCB_ZStart = fCB_UZStart = 0;
 	fBlockListStart = 0;
 	fHasInitWriteBlock = false;
+	fSavedIndexStart = 0;
+	fSavedBlockNum = 0;
 }
 
 void CdRA_Write::InitWriteStream()
@@ -818,33 +832,87 @@ void CdRA_Write::DoneWriteStream()
 		BYTE_LE<CdStream>(fOwner.fStream) << C_Int32(fBlockNum);
 	} else if (fVersion == 0x11)
 	{
-		fOwner.fStream->SetPosition(fBlockListStart - sizeof(C_Int32) -
-			GDS_POS_SIZE);
-		BYTE_LE<CdStream>(fOwner.fStream) << C_Int32(fBlockNum) <<
-			TdGDSPos(OldPos - fBlockListStart);
 		// store indexing information
-		fOwner.fStream->SetPosition(OldPos);
-		for (ssize_t i=0; i < fBlockNum; i++)
+		const SIZE64 Size = (SIZE64)fBlockNum * SIZE_RA_BLOCK_HEADER;
+		if ((fSavedIndexStart != OldPos) || (fSavedBlockNum != fBlockNum))
 		{
-			C_UInt64 u = fBlockInfoList[i];
-			C_UInt32 SC = u & 0xFFFFFFFF;
-			C_UInt32 SU = u >> 32;
-			C_UInt8 SZ[SIZE_RA_BLOCK_HEADER] =
-			{
-				C_UInt8(SC & 0xFF),
-				C_UInt8((SC >> 8) & 0xFF),
-				C_UInt8((SC >> 16) & 0xFF),
-				C_UInt8(SU & 0xFF),
-				C_UInt8((SU >> 8) & 0xFF),
-				C_UInt8((SU >> 16) & 0xFF),
-				C_UInt8((SU >> 24) & 0xFF)
-			};
-			fOwner.fStream->WriteData(SZ, SIZE_RA_BLOCK_HEADER);
+			KeepSavedIndex(Size);
+			WriteIndex(OldPos, fBlockNum);
+		}
+		if (fSavedIndexStart > 0)
+		{
+			// nothing is stored after the index
+			fOwner.fStream->SetSize(OldPos + Size);
+			fSavedIndexStart = 0;
+			fSavedBlockNum = 0;
 		}
 	}
 
 	// reset stream position
 	fOwner.fStream->SetPosition(fOwner.fStreamPos=OldPos);
+}
+
+void CdRA_Write::SaveIndex()
+{
+	if (fVersion != 0x11) return;
+	// the index saved last time is in use until the new one is complete
+	SIZE64 Pos = fOwner.fStreamPos;
+	const SIZE64 Size = (SIZE64)fBlockNum * SIZE_RA_BLOCK_HEADER;
+	const SIZE64 End = fSavedIndexStart +
+		(SIZE64)fSavedBlockNum * SIZE_RA_BLOCK_HEADER;
+	if ((Pos < End) && (fSavedIndexStart < Pos + Size)) Pos = End;
+	WriteIndex(Pos, fBlockNum);
+	fSavedIndexStart = Pos;
+	fSavedBlockNum = fBlockNum;
+}
+
+void CdRA_Write::KeepSavedIndex(SIZE64 Size)
+{
+	const SIZE64 IdxSize = (SIZE64)fSavedBlockNum * SIZE_RA_BLOCK_HEADER;
+	if ((IdxSize > 0) && (fOwner.fStreamPos + Size > fSavedIndexStart))
+	{
+		// leave some room for the coming data, so it is not moved every time
+		SIZE64 Room = fOwner.fStreamPos - fBlockListStart;
+		if (Room < 4096) Room = 4096;
+		if (Room > 256*1024) Room = 256*1024;
+		SIZE64 Pos = fOwner.fStreamPos + Size + Room + 16*IdxSize;
+		if (Pos < fSavedIndexStart + IdxSize)
+			Pos = fSavedIndexStart + IdxSize;
+		WriteIndex(Pos, fSavedBlockNum);
+		fSavedIndexStart = Pos;
+	}
+}
+
+void CdRA_Write::WriteIndex(SIZE64 Pos, C_Int32 Num)
+{
+	CdStream &S = *fOwner.fStream;
+	vector<C_UInt8> buf((size_t)Num * SIZE_RA_BLOCK_HEADER);
+	for (C_Int32 i=0; i < Num; i++)
+	{
+		const C_UInt64 u = fBlockInfoList[i];
+		const C_UInt32 SC = u & 0xFFFFFFFF;
+		const C_UInt32 SU = u >> 32;
+		C_UInt8 *p = &buf[(size_t)i * SIZE_RA_BLOCK_HEADER];
+		p[0] = SC; p[1] = SC >> 8; p[2] = SC >> 16;
+		p[3] = SU; p[4] = SU >> 8; p[5] = SU >> 16; p[6] = SU >> 24;
+	}
+	if (Pos > S.GetSize()) S.SetSize(Pos + buf.size());
+	if (Num > 0)
+	{
+		S.SetPosition(Pos);
+		S.WriteData(&buf[0], buf.size());
+	}
+	// the header of the stream refers to the index only after it is complete:
+	// the number of blocks and the offset are written together
+	const SIZE64 Offset = Pos - fBlockListStart;
+	C_UInt8 H[sizeof(C_Int32) + GDS_POS_SIZE];
+	for (int i=0; i < (int)sizeof(C_Int32); i++)
+		H[i] = (C_UInt32)Num >> (8*i);
+	for (int i=0; i < (int)GDS_POS_SIZE; i++)
+		H[sizeof(C_Int32) + i] = Offset >> (8*i);
+	S.SetPosition(fBlockListStart - sizeof(H));
+	S.WriteData(H, sizeof(H));
+	S.SetPosition(fOwner.fStreamPos);
 }
 
 void CdRA_Write::InitWriteBlock()
@@ -1044,6 +1112,35 @@ void CdZEncoder::Close()
 	}
 }
 
+void CdZEncoder::SyncData()
+{
+	if (fHaveClosed || (fTotalIn <= 0) || (fTotalIn == fSyncTotalIn))
+		return;
+	fZStream.next_in = NULL;
+	fZStream.avail_in = 0;
+	UpdateStreamPosition();
+	// write what is in the buffer first, since 'deflate()' needs some space
+	int flush = Z_NO_FLUSH;
+	do {
+		ssize_t L = sizeof(fBuffer) - fZStream.avail_out;
+		if (L > 0)
+		{
+			fStream->WriteData(fBuffer, L);
+			fStreamPos += L;
+			fZStream.next_out = fBuffer;
+			fZStream.avail_out = sizeof(fBuffer);
+			// all is written if there is still space in the buffer
+			if ((flush == Z_SYNC_FLUSH) && (L < (ssize_t)sizeof(fBuffer)))
+				break;
+		} else if (flush == Z_SYNC_FLUSH)
+			break;
+		flush = Z_SYNC_FLUSH;
+		ZCheck(deflate(&fZStream, flush));
+	} while (true);
+	fTotalOut = fStreamPos - fStreamBase;
+	fSyncTotalIn = fTotalIn;
+}
+
 ssize_t CdZEncoder::Pending()
 {
 	return sizeof(fBuffer) - fZStream.avail_out;
@@ -1058,6 +1155,7 @@ void CdZEncoder::SyncFinish()
 	while (ZCheck(deflate(&fZStream, Z_FINISH)) != Z_STREAM_END)
 	{
 		ssize_t L = sizeof(fBuffer) - fZStream.avail_out;
+		BeforeWrite(L);
 		fStream->WriteData(fBuffer, L);
 		fStreamPos += L;
 		fZStream.next_out = fBuffer;
@@ -1067,6 +1165,7 @@ void CdZEncoder::SyncFinish()
 	if (fZStream.avail_out < sizeof(fBuffer))
 	{
 		ssize_t L = sizeof(fBuffer) - fZStream.avail_out;
+		BeforeWrite(L);
 		fStream->WriteData(fBuffer, L);
 		fStreamPos += L;
 	}
@@ -1255,6 +1354,7 @@ ssize_t CdZEncoder_RA::Write(const void *Buffer, ssize_t Count)
 			if (fZStream.avail_out <= 0)
 			{
 				UpdateStreamPosition();
+				BeforeWrite(sizeof(fBuffer));
 				fStream->WriteData(fBuffer, sizeof(fBuffer));
 				fStreamPos += sizeof(fBuffer);
 				fZStream.next_out = fBuffer;
@@ -1295,6 +1395,19 @@ void CdZEncoder_RA::Close()
 		DoneWriteStream();
 		fHaveClosed = true;
 	}
+}
+
+void CdZEncoder_RA::SyncData()
+{
+	if (fHaveClosed || (fTotalIn == fSyncTotalIn)) return;
+	SyncFinishBlock();
+	SaveIndex();
+	fSyncTotalIn = fTotalIn;
+}
+
+void CdZEncoder_RA::BeforeWrite(SIZE64 Size)
+{
+	KeepSavedIndex(Size);
 }
 
 void CdZEncoder_RA::WriteMagicNumber(CdStream &Stream)
@@ -1365,6 +1478,7 @@ void CdZEncoder_RA::CopyFrom(CdStream &Source, SIZE64 Pos, SIZE64 Count)
 					}
 					Src->Reset();
 					// copying
+					BeforeWrite(ZSize);
 					fStream->CopyFrom(*Src->fStream, Start, ZSize);
 					fTotalIn += USize;
 					fStreamPos += ZSize;
@@ -1393,6 +1507,9 @@ void CdZEncoder_RA::CopyFrom(CdStream &Source, SIZE64 Pos, SIZE64 Count)
 // =====================================================================
 // Output stream for zlib with the support of random access
 // =====================================================================
+
+static const char *ERR_ZRA_BLOCK_LEN =
+	"Invalid ZIP block, inconsistent length.";
 
 CdZDecoder_RA::CdZDecoder_RA(CdStream &Source):
 	CdRA_Read(this), CdZDecoder(Source, ZRA_WINDOW_BITS)
@@ -1443,12 +1560,15 @@ ssize_t CdZDecoder_RA::Read(void *Buffer, ssize_t Count)
 			fCurPosition += L;
 			Count -= L;
 			pBuf += L;
+			// not wait for the end of the block if it is too long
+			if ((fCurPosition-fCB_UZStart) > fCB_UZSize)
+				throw EZLibError(ERR_ZRA_BLOCK_LEN);
 		}
 
 		if (ZResult == Z_STREAM_END)
 		{
 			if ((fCurPosition-fCB_UZStart) != fCB_UZSize)
-				throw EZLibError("Invalid ZIP block, inconsistent length.");
+				throw EZLibError(ERR_ZRA_BLOCK_LEN);
 
 			// go to the next block
 			if (NextBlock())
@@ -1520,7 +1640,7 @@ void CdZDecoder_RA::Reset()
 EZLibError::EZLibError(int Code): ErrRecodeStream()
 {
 	fErrCode = Code;
-	fMessage = zError(Code);
+	fMessage = string("ZIP: ") + zError(Code);
 }
 
 
@@ -1689,6 +1809,24 @@ void CdLZ4Encoder::Close()
 
 		fHaveClosed = true;
 	}
+}
+
+void CdLZ4Encoder::SyncData()
+{
+	if (fHaveClosed || (fTotalIn <= 0) || (fTotalIn == fSyncTotalIn))
+		return;
+	size_t s = LZ4F_flush(lz4_context, fCompress, fRawChunkSize, NULL);
+	if (LZ4F_isError(s))
+		throw ELZ4Error((LZ4F_errorCode_t)s);
+	if (s > 0)
+	{
+		fStream->WriteData(fCompress, s);
+		fStreamPos += s;
+	}
+	fChunkUsed = 0;
+	fTotalOut = (fStreamPos - fStreamBase);
+	WriteSyncEnd();
+	fSyncTotalIn = fTotalIn;
 }
 
 
@@ -1955,6 +2093,32 @@ void CdLZ4Encoder_RA::Close()
 	}
 }
 
+void CdLZ4Encoder_RA::SyncData()
+{
+	if (fHaveClosed || (fTotalIn == fSyncTotalIn)) return;
+	SyncFinishBlock();
+	SaveIndex();
+	fSyncTotalIn = fTotalIn;
+}
+
+void CdLZ4Encoder_RA::BeforeWrite(SIZE64 Size)
+{
+	KeepSavedIndex(Size);
+}
+
+void CdLZ4Encoder_RA::SyncFinishBlock()
+{
+	if (fHasInitWriteBlock)
+	{
+		fCurBlockLZ4Size = 0;
+		Compressing(LZ4RA_RAW_BUFFER_SIZE - fUnusedRawSize);
+		// Compressing() does not finish the block if the raw buffer is
+		// empty, i.e., all data have been compressed
+		DoneWriteBlock();
+		fCurBlockLZ4Size = fBlockLZ4Size;
+	}
+}
+
 void CdLZ4Encoder_RA::WriteMagicNumber(CdStream &Stream)
 {
 	Stream.WriteData(LZ4_MAGIC_HEADER, LZ4_MAGIC_HEADER_SIZE);
@@ -1974,9 +2138,10 @@ void CdLZ4Encoder_RA::Compressing(int bufsize)
 	switch (fLevel)
 	{
 	case clMin:
+		size = sizeof(C_UInt16) + bufsize;
+		BeforeWrite(size);
 		BYTE_LE<CdStream>(fStream) << (C_UInt16)(bufsize);
 		fStream->WriteData(fRawBuffer[_IdxRaw], bufsize);
-		size = sizeof(C_UInt16) + bufsize;
 		break;
 
 	case clFast:
@@ -1988,6 +2153,7 @@ void CdLZ4Encoder_RA::Compressing(int bufsize)
 		LZ4Buffer[0] = cmpBytes & 0xFF;
 		LZ4Buffer[1] = (cmpBytes >> 8) & 0xFF;
 		size = sizeof(C_UInt16) + cmpBytes;
+		BeforeWrite(size);
 		fStream->WriteData(LZ4Buffer, size);
 		break;
 
@@ -2000,6 +2166,7 @@ void CdLZ4Encoder_RA::Compressing(int bufsize)
 		LZ4Buffer[0] = cmpBytes & 0xFF;
 		LZ4Buffer[1] = (cmpBytes >> 8) & 0xFF;
 		size = sizeof(C_UInt16) + cmpBytes;
+		BeforeWrite(size);
 		fStream->WriteData(LZ4Buffer, size);
 		break;
 
@@ -2059,15 +2226,7 @@ void CdLZ4Encoder_RA::CopyFrom(CdStream &Source, SIZE64 Pos, SIZE64 Count)
 				Src->SeekStream(Pos);
 				if ((Src->fCB_UZStart + Src->fCB_UZSize) <= (Pos + Count))
 				{
-					if (fHasInitWriteBlock)
-					{
-						fCurBlockLZ4Size = 0;
-						Compressing(LZ4RA_RAW_BUFFER_SIZE - fUnusedRawSize);
-						// Compressing() does not finish the block if the raw
-						// buffer is empty, i.e., all data have been compressed
-						DoneWriteBlock();
-						fCurBlockLZ4Size = fBlockLZ4Size;
-					}
+					SyncFinishBlock();
 					// determine start and size
 					SIZE64 Start = Src->fCB_ZStart;
 					SIZE64 ZSize = 0, USize = 0;
@@ -2082,6 +2241,7 @@ void CdLZ4Encoder_RA::CopyFrom(CdStream &Source, SIZE64 Pos, SIZE64 Count)
 					}
 					Src->Reset();
 					// copying
+					BeforeWrite(ZSize);
 					fStream->CopyFrom(*Src->fStream, Start, ZSize);
 					fTotalIn += USize;
 					fStreamPos += ZSize;
@@ -2149,6 +2309,7 @@ ssize_t CdLZ4Decoder_RA::Read(void *Buffer, ssize_t Count)
 				// if it fails, stay at this chunk, so the next reading also fails
 	            if(decBytes <= 0)
     	        	break;
+				CheckChunk(sizeof(Len) + Len, decBytes);
 				fStreamPos += sizeof(Len) + Len;
 	            _IdxRaw = 1 - _IdxRaw;
 	            CntRaw = decBytes;
@@ -2156,6 +2317,7 @@ ssize_t CdLZ4Decoder_RA::Read(void *Buffer, ssize_t Count)
 	        } else {
 				if (Len > LZ4RA_RAW_BUFFER_SIZE)
 					throw ELZ4Error(ERR_LZ4_RA_BLOCK);
+				CheckChunk(sizeof(Len) + Len, Len);
 				fStream->ReadData(fRawBuffer[_IdxRaw], Len);
 				fStreamPos += sizeof(Len) + Len;
 	            CntRaw = Len;
@@ -2174,16 +2336,14 @@ ssize_t CdLZ4Decoder_RA::Read(void *Buffer, ssize_t Count)
 		if (iRaw >= CntRaw)
 		{
 			CntRaw = 0;
-			SIZE64 b = fCurPosition - fCB_UZStart;
-			if (b == fCB_UZSize)
+			if ((fCurPosition - fCB_UZStart) == fCB_UZSize)
 			{
 				// go to the next block
 				if (NextBlock())
 					memset(&lz4_body, 0, sizeof(lz4_body));
 				else
 					break;
-			} else if (b > fCB_UZSize)
-				throw ELZ4Error(ERR_LZ4_RA_BLOCK);
+			}
 		}
 	}
 
@@ -2192,6 +2352,18 @@ ssize_t CdLZ4Decoder_RA::Read(void *Buffer, ssize_t Count)
 	if (fCurPosition > fTotalOut) fTotalOut = fCurPosition;
 
 	return OldCount - Count;
+}
+
+void CdLZ4Decoder_RA::CheckChunk(ssize_t CmpSize, ssize_t RawSize)
+{
+	const SIZE64 end = fCB_UZStart + fCB_UZSize;
+	if ((fStreamPos + CmpSize > fCB_ZStart + fCB_ZSize) ||
+		(fCurPosition + RawSize > end))
+	{
+		// so that Seek() goes to the beginning of a block
+		fCurPosition = end;
+		throw ELZ4Error(ERR_LZ4_RA_BLOCK);
+	}
 }
 
 ssize_t CdLZ4Decoder_RA::Write(const void *Buffer, ssize_t Count)
@@ -2455,6 +2627,36 @@ void CdXZEncoder::Close()
 	}
 }
 
+void CdXZEncoder::SyncData()
+{
+	if (fHaveClosed || (fTotalIn <= 0) || (fTotalIn == fSyncTotalIn))
+		return;
+	C_UInt8 buffer[65536];
+	fXZStream.avail_in = 0;
+	lzma_ret ret = LZMA_OK;
+	// more data can be compressed after LZMA_STREAM_END
+	while (ret != LZMA_STREAM_END)
+	{
+		fXZStream.avail_out = sizeof(buffer);
+		fXZStream.next_out = buffer;
+
+		ret = lzma_code(&fXZStream, LZMA_SYNC_FLUSH);
+		if (ret != LZMA_STREAM_END) XZCheck(ret);
+
+		size_t nout = sizeof(buffer) - fXZStream.avail_out;
+		if (nout > 0)
+		{
+			UpdateStreamPosition();
+			fStream->WriteData(buffer, nout);
+			fStreamPos += nout;
+			fTotalOut += nout;
+		}
+	}
+	UpdateStreamPosition();
+	WriteSyncEnd();
+	fSyncTotalIn = fTotalIn;
+}
+
 void CdXZEncoder::SyncFinish()
 {
 	C_UInt8 buffer[65536];
@@ -2472,6 +2674,7 @@ void CdXZEncoder::SyncFinish()
 		if (nout > 0)
 		{
 			UpdateStreamPosition();
+			BeforeWrite(nout);
 			fStream->WriteData(buffer, nout);
 			fStreamPos += nout;
 			fTotalOut += nout;
@@ -2641,6 +2844,7 @@ ssize_t CdXZEncoder_RA::Write(const void *Buffer, ssize_t Count)
 			if (n > 0)
 			{
 				UpdateStreamPosition();
+				BeforeWrite(n);
 				fStream->WriteData(buf, n);
 				fStreamPos += n;
 				fXZStream.next_out = buf;
@@ -2676,6 +2880,19 @@ void CdXZEncoder_RA::Close()
 		DoneWriteStream();
 		fHaveClosed = true;
 	}
+}
+
+void CdXZEncoder_RA::SyncData()
+{
+	if (fHaveClosed || (fTotalIn == fSyncTotalIn)) return;
+	SyncFinishBlock();
+	SaveIndex();
+	fSyncTotalIn = fTotalIn;
+}
+
+void CdXZEncoder_RA::BeforeWrite(SIZE64 Size)
+{
+	KeepSavedIndex(Size);
 }
 
 void CdXZEncoder_RA::WriteMagicNumber(CdStream &Stream)
@@ -2746,6 +2963,7 @@ void CdXZEncoder_RA::CopyFrom(CdStream &Source, SIZE64 Pos, SIZE64 Count)
 					}
 					Src->Reset();
 					// copying
+					BeforeWrite(ZSize);
 					fStream->CopyFrom(*Src->fStream, Start, ZSize);
 					fTotalIn += USize;
 					fStreamPos += ZSize;
@@ -2772,6 +2990,9 @@ void CdXZEncoder_RA::CopyFrom(CdStream &Source, SIZE64 Pos, SIZE64 Count)
 
 
 // =====================================================================
+
+static const char *ERR_XZ_RA_BLOCK_LEN =
+	"Invalid XZ block, inconsistent length.";
 
 CdXZDecoder_RA::CdXZDecoder_RA(CdStream &Source): CdRA_Read(this),
 	CdXZDecoder(Source)
@@ -2816,12 +3037,15 @@ ssize_t CdXZDecoder_RA::Read(void *Buffer, ssize_t Count)
 			fCurPosition += n;
 			pBuffer += n;
 			Count -= n;
+			// not wait for the end of the block if it is too long
+			if ((fCurPosition-fCB_UZStart) > fCB_UZSize)
+				throw EXZError(ERR_XZ_RA_BLOCK_LEN);
 		}
 
 		if (ret == LZMA_STREAM_END)
 		{
 			if ((fCurPosition-fCB_UZStart) != fCB_UZSize)
-				throw EXZError("Invalid XZ block, inconsistent length.");
+				throw EXZError(ERR_XZ_RA_BLOCK_LEN);
 
 			// go to the next block
 			if (NextBlock())
@@ -3228,6 +3452,7 @@ CdBlockCollection::CdBlockCollection(const SIZE64 vCodeStart)
 	fCodeStart = vCodeStart;
 	fClassMgr = &dObjManager();
 	fReadOnly = false;
+	fNeedRepair = false;
 }
 
 CdBlockCollection::~CdBlockCollection()
@@ -3442,12 +3667,15 @@ void CdBlockCollection::LoadStream(CdStream *vStream, bool vReadOnly,
 	static const char *ERR_SIZE_END = "Invalid block size (%lld) at position (%lld), unexpected end of file.";
 	static const char *ERR_NEXT = "Invalid position of next block (%lld), unexpected end of file.";
 	static const char *ERR_BLOCK = "Unexpected end of stream block (ID: %u) with the next position (%lld).";
+	static const char *WARN_STREAM_SIZE = "Invalid size of stream block (ID: %u, %lld), there are only %lld bytes.";
 	static const char *INFO_UNUSED = "# of unused blocks: %d.";
 
 	// initialize
 	if (fStream) throw ErrStream(ERR_INTERNAL_CALL);
 	(fStream=vStream)->AddRef();
 	fReadOnly = vReadOnly;
+	// true if any block information below is different from the file
+	fNeedRepair = false;
 	CdBlockStream::TBlockInfo *p = fUnuse;
 	fStream->SetPosition(fCodeStart);
 	fStreamSize = fStream->GetSize();
@@ -3485,6 +3713,7 @@ void CdBlockCollection::LoadStream(CdStream *vStream, bool vReadOnly,
 				Log->Add(CdLogRecord::LOG_ERROR, ERR_SIZE_END, sz, pos);
 			pos = fStreamSize;
 			s = pos - fStream->Position();
+			fNeedRepair = true;
 		}
 		// check the next position
 		if (sNext >= fStreamSize)
@@ -3494,6 +3723,7 @@ void CdBlockCollection::LoadStream(CdStream *vStream, bool vReadOnly,
 			else if (Log)
 				Log->Add(CdLogRecord::LOG_ERROR, ERR_NEXT, sNext.Get());
 			sNext = 0;
+			fNeedRepair = true;
 		}
 		// check if it is a head block
 		bool head = (sSize & GDS_STREAM_POS_MASK_HEAD_BIT) != 0;
@@ -3504,7 +3734,10 @@ void CdBlockCollection::LoadStream(CdStream *vStream, bool vReadOnly,
 				throw ErrStream(ERR_SIZE2, sz, pos);
 			else if (Log)
 				Log->Add(CdLogRecord::LOG_ERROR, ERR_SIZE2, sz, pos);
-			s = L;
+			// no complete ID and stream size, so it is an unused block
+			head = false; L = 0;
+			sNext = 0;
+			fNeedRepair = true;
 		}
 		CdBlockStream::TBlockInfo *n = new CdBlockStream::TBlockInfo(head, s - L,
 			fStream->Position() + L, sNext);
@@ -3521,6 +3754,9 @@ void CdBlockCollection::LoadStream(CdStream *vStream, bool vReadOnly,
 			throw ErrStream(ERR_GDS_END);
 		else if (Log)
 			Log->Add(ERR_GDS_END, CdLogRecord::LOG_ERROR);
+		// a new block should follow the last one
+		if (!vReadOnly) fStreamSize = pos;
+		fNeedRepair = true;
 	}
 
 	// reconstruct block lists
@@ -3573,6 +3809,7 @@ void CdBlockCollection::LoadStream(CdStream *vStream, bool vReadOnly,
 						else if (Log)
 							Log->Add(CdLogRecord::LOG_ERROR, ERR_BLOCK, id, p->StreamNext);
 						p->StreamNext = 0;
+						fNeedRepair = true;
 					}
 				} else {
 					q = n; n = n->Next;
@@ -3587,6 +3824,20 @@ void CdBlockCollection::LoadStream(CdStream *vStream, bool vReadOnly,
 				else if (Log)
 					Log->Add(CdLogRecord::LOG_ERROR, ERR_BLOCK, id, p->StreamNext);
 				p->StreamNext = 0;
+				fNeedRepair = true;
+			}
+			// a stream can not be larger than its blocks, and a damaged size
+			// should not be used to allocate memory
+			if (bs->fBlockSize > bs->fBlockCapacity)
+			{
+				if (Log)
+				{
+					Log->Add(CdLogRecord::LOG_WARN, WARN_STREAM_SIZE,
+						(unsigned int)bs->fID.Get(), (long long)bs->fBlockSize,
+						(long long)bs->fBlockCapacity);
+				}
+				bs->fBlockSize = bs->fBlockCapacity;
+				fNeedRepair = true;
 			}
 		} else
         	break;
@@ -3599,6 +3850,32 @@ void CdBlockCollection::LoadStream(CdStream *vStream, bool vReadOnly,
 		for (p = fUnuse; p; p = p->Next) n++;
 		Log->Add(CdLogRecord::LOG_INFO, INFO_UNUSED, n);
 	}
+}
+
+void CdBlockCollection::RepairStream()
+{
+	if (fReadOnly) return;
+	vector<CdBlockStream*>::iterator it;
+	if (fNeedRepair)
+	{
+		// remove the incomplete block header at the end
+		if (fStream->GetSize() > fStreamSize) fStream->SetSize(fStreamSize);
+		// the used blocks
+		for (it=fBlockList.begin(); it != fBlockList.end(); it++)
+		{
+			for (CdBlockStream::TBlockInfo *p=(*it)->fList; p; p=p->Next)
+				p->SetSize2(*fStream, p->BlockSize, p->Next ? p->Next->AbsStart() : 0);
+			(*it)->fNeedSyncSize = true;
+			(*it)->SyncSizeInfo();
+		}
+		// the unused blocks
+		for (CdBlockStream::TBlockInfo *p=fUnuse; p; p=p->Next)
+			p->SetSize2(*fStream, p->BlockSize, 0);
+		fNeedRepair = false;
+	}
+	// the lost streams, so that no new stream gets their IDs
+	for (it=fBlockList.begin(); it != fBlockList.end(); it++)
+		(*it)->EnsureBlock();
 }
 
 void CdBlockCollection::WriteStream(CdStream *vStream)

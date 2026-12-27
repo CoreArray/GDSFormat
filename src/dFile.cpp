@@ -2451,33 +2451,34 @@ void CdGDSStreamContainer::SetPackedMode(const char *Mode)
 
 	if (fPipeInfo ? (!fPipeInfo->Equal(Mode)) : true)
 	{
+		// the current method is replaced after the data are converted, so the
+		// node is not changed if there is an error
+		CdPipeMgrItem *NewPipe = dStreamPipeMgr.Match(*this, Mode);
+		if ((NewPipe==NULL) && (strcmp(Mode, "")!=0))
+			throw ErrGDSStreamContainer(ERR_PACKED_MODE, Mode);
+		unique_ptr<CdPipeMgrItem> NewPipeOwner(NewPipe);
+
 		// the data, even if empty, are written again with the new method,
 		// which also writes its header and saves the node
 		if (vAllocStream && fGDSStream)
 		{
+			// finish writing the data, and then read them from the beginning
+			CloseWriter();
 			Synchronize();
-
-			// total size
-			SIZE64 TotalSize = GetSize();
-
-			if (fPipeInfo) delete fPipeInfo;
-			fPipeInfo = dStreamPipeMgr.Match(*this, Mode);
-			if ((fPipeInfo==NULL) && (strcmp(Mode, "")!=0))
-				throw ErrGDSStreamContainer(ERR_PACKED_MODE, Mode);
 
 			{
 				// automatically release the temporary stream
 				CdStream *TmpStream = new CdTempStream;
 				TdAutoRef<CdBufStream> Output(new CdBufStream(TmpStream));
-				if (fPipeInfo)
-					fPipeInfo->PushWritePipe(*Output);
+				if (NewPipe)
+					NewPipe->PushWritePipe(*Output);
 
-				CopyTo(*Output, TotalSize);
+				CopyTo(*Output);
 				Output.get()->FlushWrite();
-				if (fPipeInfo)
+				if (NewPipe)
 				{
-					fPipeInfo->ClosePipe(*Output);
-					fPipeInfo->GetStreamInfo(Output.get());
+					NewPipe->ClosePipe(*Output);
+					NewPipe->GetStreamInfo(Output.get());
 				}
 
 				// copy
@@ -2485,6 +2486,9 @@ void CdGDSStreamContainer::SetPackedMode(const char *Mode)
 				vAllocStream->SetSizeOnly(0);
 				vAllocStream->CopyFrom(*TmpStream, 0, -1);
 			}
+
+			if (fPipeInfo) delete fPipeInfo;
+			fPipeInfo = NewPipeOwner.release();
 
 			vAllocStream->SetPosition(0);
 			if (fBufStream)
@@ -2497,11 +2501,8 @@ void CdGDSStreamContainer::SetPackedMode(const char *Mode)
 			// save, since PipeInfo has been changed.
 			SaveToBlockStream();
 		} else {
-			if (fPipeInfo)
-				delete fPipeInfo;
-			fPipeInfo = dStreamPipeMgr.Match(*this, Mode);
-			if ((fPipeInfo==NULL) && (strcmp(Mode, "")!=0))
-				throw ErrGDSStreamContainer(ERR_PACKED_MODE, Mode);
+			if (fPipeInfo) delete fPipeInfo;
+			fPipeInfo = NewPipeOwner.release();
 		}
 	}
 }
@@ -2745,6 +2746,20 @@ CdGDSFile::~CdGDSFile()
 	if (fLog) fLog->Release();
 }
 
+/// load all nodes, so that the IDs of all streams they use are known
+/** A lost stream is still used by its node, and the node would get the data of
+ *  a new stream with the same ID. **/
+static void _LoadAllNodes(CdGDSFolder &Folder)
+{
+	for (int i=0; i < Folder.NodeCount(); i++)
+	{
+		CdGDSObj *obj = NULL;
+		try { obj = Folder.ObjItem(i); } catch (exception &) { }
+		if (dynamic_cast<CdGDSFolder*>(obj))
+			_LoadAllNodes(*static_cast<CdGDSFolder*>(obj));
+	}
+}
+
 void CdGDSFile::LoadStream(CdStream *Stream, bool ReadOnly, bool AllowError)
 {
 	// Initialize
@@ -2799,6 +2814,13 @@ void CdGDSFile::LoadStream(CdStream *Stream, bool ReadOnly, bool AllowError)
 		Reader.EndStruct();
 	} else
 		throw ErrGDSFile(ERR_GDS_ENTRY, Entry.Get());
+
+	// a damaged file should be ready for writing
+	if (AllowError && !ReadOnly)
+	{
+		_LoadAllNodes(fRoot);
+		RepairStream();
+	}
 }
 
 void CdGDSFile::SaveStream(CdStream *Stream)
@@ -2859,7 +2881,36 @@ void CdGDSFile::SyncFile()
 {
 	if (fStream == NULL)
 		throw ErrGDSFile(ERR_GDS_SAVE);
-	fRoot._UpdateAll();
+
+	// the compressed data of the nodes still in writing mode
+	struct _SyncNodes
+	{
+		string err_msg;  // the first error
+		void Run(CdGDSFolder &Folder)
+		{
+			vector<CdGDSFolder::TNode>::iterator it;
+			for (it = Folder.fList.begin(); it != Folder.fList.end(); it++)
+			{
+				if (!it->Obj) continue;
+				try {
+					if (dynamic_cast<CdGDSFolder*>(it->Obj))
+						Run(*static_cast<CdGDSFolder*>(it->Obj));
+					else if (dynamic_cast<CdAllocArray*>(it->Obj))
+						static_cast<CdAllocArray*>(it->Obj)->SyncWriter();
+				} catch (exception &E) {
+					if (err_msg.empty()) err_msg = E.what();
+				}
+			}
+		}
+	} Sync;
+
+	try {
+		fRoot._UpdateAll();
+	} catch (exception &E) {
+		Sync.err_msg = E.what();
+	}
+	Sync.Run(fRoot);
+	if (!Sync.err_msg.empty()) throw ErrGDSFile(Sync.err_msg);
 }
 
 void CdGDSFile::SaveAsFile(const UTF8String &fn)
@@ -3116,7 +3167,8 @@ void CdGDSFile::CloseFile()
 		// the first error is given after everything is released
 		_FinishNodes Finish;
 		try {
-			SyncFile();
+			// not SyncFile(), since CloseWriter() will be called below
+			fRoot._UpdateAll();
 		} catch (exception &E) {
 			Finish.err_msg = E.what();
 		}

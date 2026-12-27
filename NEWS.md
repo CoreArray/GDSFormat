@@ -13,6 +13,13 @@ CHANGES IN VERSION 1.2.1
     could damage the data
   - `gds_set_compression()` on an existing `vl_int` or `vl_uint` array lost
     the last part of the data, unless every value took one byte
+  - `gds_set_compression()` on a compressed array still being written failed
+    and then crashed; now it finishes the writing first, as `gds_finalize()`
+    does; an invalid method could also make a compressed array unreadable, and
+    in C++, changing the compression of a file node lost its data
+  - after `gds_sync()`, a compressed array still being written could not be
+    read if the program stopped before it was finalized; now it has the data
+    appended before the last `gds_sync()`
   - `gds_read_data_sel()` on a `vl_int` or `vl_uint` array could give wrong
     values or crash, if some values took 9 bytes or more
   - appending data that made the last dimension longer than 2^31-1 saved a
@@ -34,7 +41,7 @@ CHANGES IN VERSION 1.2.1
   - `CParallelBase::RunThreads()` ignored the errors in the worker threads,
     and returned without waiting for them if the calling thread had an error;
     it now waits for all threads and then throws the first error; the program
-    might also crash if a thread could not be created
+    might also crash or never return if a thread could not be created
 
 * damaged GDS files are handled better, according to gdsfmt_v1.50.3:
   - closing a file crashed after a node failed to load, or with a damaged
@@ -45,12 +52,16 @@ CHANGES IN VERSION 1.2.1
   - a folder, label, virtual folder or file node with a damaged description
     looked empty, and closing the file crashed; now it is a node of unknown
     type, as an array with a damaged description is
-  - reading damaged compressed data could never return or use a huge amount
-    of memory, a folder containing itself made the traversal of the folders
-    endless, and loading a file with zeros at the end (e.g., after a system
-    crash) never returned when errors were allowed
-  - after a failed reading of a damaged array, its undamaged elements could
-    be read incorrectly without an error
+  - reading damaged compressed data, or a run-length encoded or sparse array
+    with a damaged index, could never return or use a huge amount of memory,
+    and a folder containing itself made the traversal of the folders endless
+  - wrong values could be read without an error: the undamaged elements after
+    a failed reading of a damaged array, the undamaged part of a damaged
+    variable-length string, `vl_int` or `vl_uint` array, and data compressed
+    with a random-access method if a damaged block was longer than expected
+  - in C++, loading a file cut off at the end, or with zeros at the end (e.g.,
+    after a system crash), could fail or never return when errors were
+    allowed, and writing to such a file could make all its nodes unreadable
   - in C++, `CdGDSFile::DuplicateFile()` with sorting failed if a node could
     not be loaded
 
