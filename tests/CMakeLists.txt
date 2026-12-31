@@ -34,6 +34,8 @@ corearray_test_program(compression compression.c)
 corearray_test_program(reopen reopen.c)
 corearray_test_program(vlint vlint.cpp)
 corearray_test_program(writing_mode writing_mode.c)
+corearray_test_program(threads threads.c)
+corearray_test_program(sparse sparse.cpp)
 corearray_test_program(build_config build_config.c)
 
 if(COREARRAY_WITH_CLOUD)
@@ -51,6 +53,8 @@ corearray_add_test(compression $<TARGET_FILE:compression>)
 corearray_add_test(reopen $<TARGET_FILE:reopen>)
 corearray_add_test(vlint $<TARGET_FILE:vlint>)
 corearray_add_test(writing_mode $<TARGET_FILE:writing_mode>)
+corearray_add_test(threads $<TARGET_FILE:threads>)
+corearray_add_test(sparse $<TARGET_FILE:sparse>)
 corearray_add_test(read_sample_files $<TARGET_FILE:read_sample_files>
     ${COREARRAY_EXAMPLES}/data/CEU_Exon.gds ${COREARRAY_EXAMPLES}/data/hapmap_geno.gds)
 
