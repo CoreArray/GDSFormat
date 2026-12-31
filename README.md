@@ -201,8 +201,10 @@ Two reproducible vendoring scripts pull code from the upstream R packages:
 
 - [`scripts/vendor-from-gdsfmt.sh`](scripts/vendor-from-gdsfmt.sh) copies the
   CoreArray engine from **gdsfmt** (`src/CoreArray/*` plus the three engine
-  headers in `inst/include/`) into `src/` and `include/CoreArray/`, and patches
-  `dStream.h` to add a `COREARRAY_USE_LZ4_EXT` switch for the system lz4.
+  headers in `inst/include/`) into `src/` and `include/CoreArray/`. It patches
+  `dStream.h` to add a `COREARRAY_USE_LZ4_EXT` switch for the system lz4, and
+  `dParallel.h` so that an error in a thread is given to the caller instead of
+  aborting the program.
 - [`scripts/vendor-cloud-from-gdscloud.sh`](scripts/vendor-cloud-from-gdscloud.sh)
   copies the cloud stream + libcurl backends from **gdscloud** into `cloud/`
   and strips their vestigial `#include <R.h>` lines (the cloud core makes no R

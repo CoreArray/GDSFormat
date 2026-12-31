@@ -113,26 +113,11 @@ namespace CoreArray
 		};
 
 
-	#ifndef COREARRAY_NO_STD_IN_OUT
-		// Use std::abort() rather than std::exit() when terminating from a
-		// worker thread: std::exit runs atexit handlers and static destructors
-		// which is undefined behavior when invoked from a non-main thread
-		// while the main thread is still running.
-		#define COREARRAY_PARALLEL_TRY		try {
-		#define COREARRAY_PARALLEL_CATCH	\
-			} catch(std::exception &E) {	\
-				std::cerr << E.what() << std::endl; std::abort(); \
-			} catch(const char *E) { \
-				std::cerr << E << std::endl; std::abort(); \
-			} catch(const int E) { \
-				std::cerr << "Error: " << E << std::endl; std::abort(); \
-			} catch(...) { \
-				std::abort(); \
-			}
-	#else
-		#define COREARRAY_PARALLEL_TRY		{
-		#define COREARRAY_PARALLEL_CATCH	}
-	#endif
+	// libCoreArray: the errors in threads are given to the caller
+	// (scripts/patch-parallel-catch.py): CdThread keeps the error of a worker
+	// thread, and RunThreads() throws the first one after all threads finish
+	#define COREARRAY_PARALLEL_TRY		{
+	#define COREARRAY_PARALLEL_CATCH	}
 
 
         // Parallel Mechanism

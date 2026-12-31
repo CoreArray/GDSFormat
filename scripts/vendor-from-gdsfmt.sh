@@ -44,4 +44,8 @@ cp "$GDSFMT"/inst/include/CoreDEF.h \
 #    link the platform's liblz4 instead.
 python3 "$REPO_ROOT/scripts/patch-lz4-ext.py" "$REPO_ROOT/include/CoreArray/dStream.h"
 
+# 4. Patch dParallel.h so that an error in a thread is given to the caller of
+#    CParallelBase::RunThreads(), as in R, instead of aborting the program.
+python3 "$REPO_ROOT/scripts/patch-parallel-catch.py" "$REPO_ROOT/include/CoreArray/dParallel.h"
+
 echo "done. vendored $(ls "$REPO_ROOT"/src/*.cpp "$REPO_ROOT"/src/*.c | wc -l | tr -d ' ') sources, $(ls "$REPO_ROOT"/include/CoreArray/*.h | wc -l | tr -d ' ') headers."
