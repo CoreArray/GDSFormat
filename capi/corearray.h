@@ -282,6 +282,16 @@ int gds_delete_node(gds_node_t *node);
  * that they can be written again. On error (e.g., an unknown mode), the data
  * are kept. Returns 0/-1. */
 int gds_set_compression(gds_node_t *node, const char *mode);
+/* Like gds_set_compression, but the data are compressed with up to `nthread`
+ * threads (>= 1). More than one thread is used only if the new method has
+ * random access ("ZIP_RA", "LZ4_RA" or "LZMA_RA", but not ".ultra"), the data
+ * are not compressed or compressed by such a method, and there are at least
+ * 8 MB of uncompressed data, or 32 times the block size if that is more
+ * (e.g., 32 MB for "ZIP_RA:1M"). The data are then
+ * compressed in parts (at most 64) that depend only on the size of the data,
+ * so the result is the same for any `nthread` > 1, but it is not the same as
+ * with one thread. Returns 0/-1. */
+int gds_set_compression_nthread(gds_node_t *node, const char *mode, int nthread);
 /* Finalize an array after writing: flush buffers and close the compression
  * stream, switching it from write mode to readable mode. Required after
  * writing a compressed array (a no-op for uncompressed ones). Returns 0/-1. */
@@ -316,6 +326,57 @@ int     gds_attr_str(gds_node_t *node, const char *name, char *buf, int bufsize)
 int gds_attr_set_int(gds_node_t *node, const char *name, int64_t value);
 int gds_attr_set_float(gds_node_t *node, const char *name, double value);
 int gds_attr_set_str(gds_node_t *node, const char *name, const char *value);
+
+/* ---- reading with multiple threads -------------------------------------- */
+typedef struct gds_parnode gds_parnode_t;   /* an array open in each thread */
+
+/* Open the array `node` for reading with up to `nthread` threads (>= 1),
+ * including the calling thread, which uses `node` itself. Each of the other
+ * threads gets its own read-only handle of the file, opened again from its
+ * path. Fewer threads are used, maybe only the calling one, if the file
+ * cannot be opened again (e.g., a cloud file, or too many open files), the
+ * array has no element, or it is a compressed array still being written.
+ * In a file opened for writing, the array is saved first; it must not be
+ * changed until gds_parnode_close(), but the other nodes can be. On Windows,
+ * such a file cannot be opened again, so there is one thread. Do not use
+ * `node` in another thread while `par` is reading it, and close `par` before
+ * the file. Returns NULL on error. */
+gds_parnode_t *gds_parnode_open(gds_node_t *node, int nthread);
+/* Close the additional handles of the file and free `par`. Returns 0/-1. */
+int gds_parnode_close(gds_parnode_t *par);
+/* The number of threads including the calling one, which can be less than
+ * `nthread` of gds_parnode_open(); -1 on error. */
+int gds_parnode_nthread(gds_parnode_t *par);
+/* The number of blocks of the array that can be read independently; -1 on
+ * error. It is 1 if the compression method has no random access (e.g., "ZIP"
+ * instead of "ZIP_RA") or there is only one thread. Reading is not faster
+ * with more threads than blocks. */
+int gds_parnode_nblock(gds_parnode_t *par);
+/* Read like gds_read_data_sel() with the threads of `par`. `selection` may be
+ * NULL to read the whole hyperslab, as gds_read_data_sub() does; otherwise
+ * none of its masks may be NULL. The data are divided along dimension 0 (the
+ * one that grows when appending), each thread reads whole blocks, and the
+ * blocks without a selected element are skipped. Only the calling thread is
+ * used if there is one block. `out_svtype` must be a numeric type (use
+ * gds_read_str for strings). Returns 0/-1. */
+int gds_parnode_read_data_sel(gds_parnode_t *par, const int32_t *start,
+                              const int32_t *length,
+                              const uint8_t *const *selection, void *buf,
+                              int64_t n, gds_svtype_t out_svtype);
+/* Call `proc` in each thread of `par` with the thread's own handle of the
+ * array, the index of the thread (0 for the calling thread) and `param`, and
+ * wait for all of them. `proc` reads its own node with the reading functions,
+ * e.g., gds_read_data_sub() on its part of the array (the node is valid until
+ * gds_parnode_close(); those of the other threads are in read-only files).
+ * It returns 0, or nonzero on error: then gds_parnode_run() returns -1 after
+ * all threads finish, and gds_last_error() holds the error of a thread that
+ * failed, i.e., its gds_last_error() when `proc` returned (the calling
+ * thread's if it failed). Without
+ * random access, each thread decompresses the data from the beginning, so
+ * only the time on processing the data is shared. Returns 0/-1. */
+int gds_parnode_run(gds_parnode_t *par,
+                    int (*proc)(gds_node_t *node, int thread, void *param),
+                    void *param);
 
 #ifdef __cplusplus
 } /* extern "C" */

@@ -17,6 +17,9 @@
 
 #include <string>
 #include <cstring>
+#include <cmath>
+#include <vector>
+#include <algorithm>
 #include <exception>
 
 using namespace CoreArray;
@@ -124,6 +127,362 @@ CdGDSObj *new_array_for(const char *storage)
     try { clear_error(); body } \
     catch (std::exception &e) { set_error(e.what()); return -1; } \
     catch (...) { set_error("unknown C++ exception"); return -1; }
+
+/* ---- reading with multiple threads -------------------------------------- */
+namespace {
+
+using namespace CoreArray::Parallel;
+
+/* The callback stream of a file (e.g., a cloud file), or NULL if it is a
+ * local file. */
+CdCallbackStream *callback_stream(CdGDSFile &file)
+{
+    CdBlockStream *s = file.Root().GDSStream();
+    return s ? dynamic_cast<CdCallbackStream *>(s->Collection().Stream()) : NULL;
+}
+
+/* An array open in each thread, as GDS_ParNode_*() in R_CoreArray.cpp of
+ * gdsfmt. A node keeps its position and decoder, so it is read by one thread
+ * at a time: the calling thread uses the original node, and each of the
+ * other threads has its own read-only handle of the file. */
+class ParNode
+{
+public:
+    typedef int (*TProc)(gds_node_t *node, int thread, void *param);
+
+    ParNode(CdAbstractArray *obj, int nthread)
+    {
+        fNodes.push_back(obj);
+        if (nthread <= 1 || !CanOpenAgain() || !SaveNode()) return;
+        /* not limited by the blocks, since Run() could spend more time on
+           processing the data than reading */
+        while ((NumThread() < nthread) && AddNode()) { }
+        /* list the blocks with a new handle, so the original is not changed */
+        if (NumThread() > 1) LoadBlocks(*fNodes.back());
+    }
+
+    ~ParNode()
+    {
+        for (size_t i = 0; i < fFiles.size(); i++) delete fFiles[i];
+    }
+
+    CdAbstractArray &Node() const { return *fNodes[0]; }
+
+    /* the number of threads including the calling thread */
+    int NumThread() const { return (int)fNodes.size(); }
+
+    /* the number of independent blocks, or 1 if it is not known */
+    int NumBlock() const { return fBlockEnd.empty() ? 1 : (int)fBlockEnd.size(); }
+
+    /* call proc in each thread with its own node */
+    void Run(TProc proc, void *param)
+    {
+        TRun v;
+        v.Obj = this; v.Proc = proc; v.Param = param;
+        CParallelBase threads(NumThread());
+        threads.RunThreads(ThreadRun, &v);
+    }
+
+    /* read data, divided into the blocks along dimension 0 */
+    /* The blocks without a selected element are skipped, and the others are
+       assigned to the threads evenly. The time on a block depends on how
+       many elements are selected, so a thread takes blocks from the others
+       when it has finished its own, see NextPart(). Only the calling thread
+       is used if there is no independent block. */
+    void ReadDataEx(const C_Int32 *start, const C_Int32 *length,
+        const C_BOOL *const selection[], void *buf, C_SVType sv)
+    {
+        CdAbstractArray &obj = Node();
+        const size_t elm_size = SizeOfSV(sv);
+        if ((NumThread() > 1) && (fBlockEnd.size() > 1) && (elm_size > 0))
+        {
+            TRead v;
+            v.Obj = this; v.Selection = selection; v.SV = sv;
+            v.nDim = obj.DimCnt();
+            memcpy(v.Start, start, sizeof(C_Int32) * v.nDim);
+            memcpy(v.Length, length, sizeof(C_Int32) * v.nDim);
+            /* the output size of an index of dimension 0 */
+            size_t size = elm_size;
+            for (int i = 1; i < v.nDim; i++)
+                size *= CountSel(selection ? selection[i] : NULL, v.Length[i]);
+            ListParts(v, selection ? selection[0] : NULL, size, (char *)buf);
+
+            const size_t npart = v.Part.size();
+            if (npart == 0) return;  /* nothing is selected */
+            const int n = (npart < fNodes.size()) ? (int)npart : (int)fNodes.size();
+            for (int i = 0; i < n; i++)
+            {
+                v.Next.push_back(npart * i / n);
+                v.End.push_back(npart * (i + 1) / n);
+            }
+            CParallelBase threads(n);
+            threads.RunThreads(ThreadRead, &v);
+        } else
+            obj.ReadDataEx(start, length, selection, buf, sv);
+    }
+
+private:
+    std::vector<CdGDSFile *> fFiles;        /* the additional file handles */
+    std::vector<CdAbstractArray *> fNodes;  /* the node of each thread */
+    /* the end of each block on dimension 0; it is approximate if the elements
+       have different sizes */
+    std::vector<C_Int32> fBlockEnd;
+
+    /* the parameters of ThreadRun() */
+    struct TRun
+    {
+        ParNode *Obj;
+        TProc Proc;
+        void *Param;
+    };
+    /* a part of dimension 0, relative to start[0] */
+    struct TPart
+    {
+        C_Int32 Start, Length;
+        char *Out;  /* the output */
+    };
+    /* the parameters of ThreadRead() */
+    struct TRead
+    {
+        ParNode *Obj;
+        int nDim;
+        CdAbstractArray::TArrayDim Start, Length;
+        const C_BOOL *const *Selection;
+        C_SVType SV;
+        std::vector<TPart> Part;   /* the blocks to be read */
+        std::vector<size_t> Next;  /* the next one in Part for each thread */
+        std::vector<size_t> End;   /* the end of the blocks of each thread */
+        CdThreadMutex Mutex;       /* for Next and End */
+    };
+
+    /* false if the file cannot be opened again, or the node is empty */
+    bool CanOpenAgain() const
+    {
+        CdAbstractArray &obj = Node();
+        CdGDSFile *file = obj.GDSFile();
+        if (!file) return false;
+        if (file->FileName().empty())
+        {
+            /* no file name if it is opened via a callback stream */
+            CdCallbackStream *s = callback_stream(*file);
+            if (!s || !s->CanClone() || !file->ReadOnly()) return false;
+        }
+        return (obj.DimCnt() > 0) && (obj.TotalCount() > 0);
+    }
+
+    /* save what is not in a file opened for writing yet, so that the other
+       handles get the same node; false if the node is still being written */
+    bool SaveNode()
+    {
+        CdAbstractArray &obj = Node();
+        if (obj.GDSFile()->ReadOnly()) return true;
+        try {
+            CdAllocArray *array = dynamic_cast<CdAllocArray *>(&obj);
+            CdBufStream *buf = array ? array->Allocator().BufStream() : NULL;
+            if (buf && obj.PipeInfo() && obj.PipeInfo()->WriteMode(*buf))
+                return false;
+            /* the folders from the root, and the node; not SyncFile(), which
+               ends a compressed block of each node still being written */
+            std::vector<CdGDSObj *> lst;
+            for (CdGDSObj *p = &obj; p; p = p->Folder()) lst.push_back(p);
+            for (size_t i = lst.size(); i > 0; i--) lst[i-1]->Synchronize();
+            return true;
+        }
+        catch (...) { }
+        return false;
+    }
+
+    /* open the file again for another thread, false if it fails */
+    bool AddNode()
+    {
+        CdAbstractArray &obj = Node();
+        CdGDSFile *f = NULL;
+        try {
+            CdGDSFile &file = *obj.GDSFile();
+            const std::string fn = RawText(file.FileName());
+            fFiles.reserve(fFiles.size() + 1);
+            fNodes.reserve(fNodes.size() + 1);
+            CdStream *stream;
+            if (fn.empty())
+                stream = callback_stream(file)->Clone();
+            else if (file.IfSupportForking())
+                stream = new CdForkFileStream(fn.c_str(), CdFileStream::fmOpenRead);
+            else
+                stream = new CdFileStream(fn.c_str(), CdFileStream::fmOpenRead);
+            TdAutoRef<CdStream> s(stream);
+            if (!stream) throw ErrCoreArray("The file cannot be opened again.");
+            /* the block information in the memory, without scanning the file */
+            f = new CdGDSFile;
+            f->LoadStream(stream, file);
+            CdAbstractArray *p =
+                dynamic_cast<CdAbstractArray *>(f->Root().PathEx(obj.FullName()));
+            /* the file might have been replaced since it was opened */
+            if (p && (strcmp(p->dName(), obj.dName()) == 0) &&
+                (p->TotalCount() == obj.TotalCount()))
+            {
+                fFiles.push_back(f);
+                fNodes.push_back(p);
+                return true;
+            }
+        }
+        catch (...) { }  /* e.g., too many open files */
+        if (f) delete f;
+        return false;
+    }
+
+    /* set fBlockEnd, which is empty if there is no independent block */
+    void LoadBlocks(CdAbstractArray &obj)
+    {
+        try {
+            std::vector<SIZE64> raw;  /* the uncompressed size of each block */
+            CdAllocArray *array = dynamic_cast<CdAllocArray *>(&obj);
+            if (!array) return;
+            if (obj.PipeInfo())
+            {
+                CdBufStream *buf = array->Allocator().BufStream();
+                CdRA_Read *ra = buf ? dynamic_cast<CdRA_Read *>(buf->Stream()) : NULL;
+                std::vector<SIZE64> cmp;
+                if (ra) ra->GetBlockInfo(raw, cmp);
+            } else {
+                /* not compressed, there is no block but a thread needs
+                   enough data to be worth starting */
+                std::vector<const CdBlockStream *> lst;
+                obj.GetOwnBlockStream(lst);
+                SIZE64 size = 0;
+                for (size_t i = 0; i < lst.size(); i++)
+                    if (lst[i]) size += lst[i]->Size();
+                raw.assign(size / (256*1024), 1);
+            }
+
+            double total = 0, sum = 0;
+            for (size_t i = 0; i < raw.size(); i++) total += raw[i];
+            if (total <= 0) return;
+            const C_Int32 n = obj.GetDLen(0);
+            for (size_t i = 0; i < raw.size(); i++)
+            {
+                sum += raw[i];
+                fBlockEnd.push_back((i + 1 < raw.size()) ?
+                    (C_Int32)ceil(sum / total * n) : n);
+            }
+        }
+        catch (...) { fBlockEnd.clear(); }
+    }
+
+    /* list the blocks with selected elements */
+    void ListParts(TRead &v, const C_BOOL *sel, size_t size, char *out) const
+    {
+        const C_Int64 st = v.Start[0], ed = st + v.Length[0];
+        size_t i = std::upper_bound(fBlockEnd.begin(), fBlockEnd.end(), st) -
+            fBlockEnd.begin();
+        for (C_Int64 p = st; p < ed; i++)
+        {
+            C_Int64 e = ed;
+            if ((i < fBlockEnd.size()) && (fBlockEnd[i] < ed)) e = fBlockEnd[i];
+            const size_t n = CountSel(sel ? sel + (p - st) : NULL, (C_Int32)(e - p));
+            if (n > 0)
+            {
+                TPart a;
+                a.Start = (C_Int32)(p - st); a.Length = (C_Int32)(e - p); a.Out = out;
+                v.Part.push_back(a);
+                out += size * n;
+            }
+            p = e;
+        }
+    }
+
+    /* get the next block of thread i, false if there is no more */
+    static bool NextPart(TRead &v, int i, TPart &out)
+    {
+        TdAutoMutex lock(&v.Mutex);
+        if (v.Next[i] >= v.End[i])
+        {
+            /* take the last half of the remaining blocks of the busiest thread */
+            size_t n = 0, k = 0;
+            for (size_t j = 0; j < v.End.size(); j++)
+            {
+                if (v.End[j] - v.Next[j] > n)
+                    { n = v.End[j] - v.Next[j]; k = j; }
+            }
+            if (n == 0) return false;
+            v.End[i] = v.End[k];
+            v.Next[i] = v.End[k] = v.End[k] - (n + 1) / 2;
+        }
+        out = v.Part[v.Next[i]++];
+        return true;
+    }
+
+    /* the number of selected elements, or n if sel is NULL */
+    static size_t CountSel(const C_BOOL *sel, C_Int32 n)
+    {
+        if (!sel) return (n > 0) ? n : 0;
+        size_t cnt = 0;
+        for (; n > 0; n--)
+            if (*sel++) cnt++;
+        return cnt;
+    }
+
+    /* the size of an output element, or 0 if it is not a number */
+    static size_t SizeOfSV(C_SVType sv)
+    {
+        switch (sv)
+        {
+            case svInt8:  case svUInt8:
+                return 1;
+            case svInt16: case svUInt16:
+                return 2;
+            case svInt32: case svUInt32: case svFloat32:
+                return 4;
+            case svInt64: case svUInt64: case svFloat64:
+                return 8;
+            default:
+                return 0;
+        }
+    }
+
+    /* called by each thread in Run() */
+    static void ThreadRun(CdThread *, int i, void *ptr)
+    {
+        TRun &v = *(TRun *)ptr;
+        if ((*v.Proc)(as_handle(v.Obj->fNodes[i]), i, v.Param) != 0)
+        {
+            /* the error of the procedure in this thread */
+            if (g_last_error.empty())
+                throw ErrCoreArray("the procedure failed in thread %d", i);
+            throw ErrCoreArray(g_last_error);
+        }
+    }
+
+    /* called by each thread in ReadDataEx() */
+    static void ThreadRead(CdThread *, int i, void *ptr)
+    {
+        TRead &v = *(TRead *)ptr;
+        CdAbstractArray::TArrayDim start, length;
+        const C_BOOL *sel[CdAbstractArray::MAX_ARRAY_DIM];
+        memcpy(start, v.Start, sizeof(C_Int32) * v.nDim);
+        memcpy(length, v.Length, sizeof(C_Int32) * v.nDim);
+        if (v.Selection)
+            for (int k = 0; k < v.nDim; k++) sel[k] = v.Selection[k];
+        TPart a;
+        while (NextPart(v, i, a))
+        {
+            start[0] = v.Start[0] + a.Start;
+            length[0] = a.Length;
+            if (v.Selection && v.Selection[0])
+                sel[0] = v.Selection[0] + a.Start;
+            v.Obj->fNodes[i]->ReadDataEx(start, length,
+                v.Selection ? sel : NULL, a.Out, v.SV);
+        }
+    }
+
+    /* not copyable */
+    ParNode(const ParNode &);
+    ParNode &operator= (const ParNode &);
+};
+
+inline ParNode *as_par(gds_parnode_t *p) { return reinterpret_cast<ParNode *>(p); }
+inline gds_parnode_t *as_handle(ParNode *p) { return reinterpret_cast<gds_parnode_t *>(p); }
+
+} /* anonymous namespace */
 
 extern "C" {
 
@@ -589,6 +948,17 @@ int gds_set_compression(gds_node_t *node, const char *mode)
     })
 }
 
+int gds_set_compression_nthread(gds_node_t *node, const char *mode, int nthread)
+{
+    GDS_TRY_INT({
+        CdAllocArray *a = dynamic_cast<CdAllocArray *>(as_obj(node));
+        if (!a) { set_error("node is not an array"); return -1; }
+        if (nthread < 1) { set_error("nthread should be at least 1"); return -1; }
+        a->SetPackedMode(mode ? mode : "", nthread);
+        return 0;
+    })
+}
+
 int gds_finalize(gds_node_t *node)
 {
     GDS_TRY_INT({
@@ -730,6 +1100,102 @@ int gds_attr_set_str(gds_node_t *node, const char *name, const char *value)
         if (!attr_writable(o)) return -1;
         attr_slot(o, name).SetStr8(UTF8String(value));
         o->Attribute().Changed();
+        return 0;
+    })
+}
+
+
+/* ---- reading with multiple threads -------------------------------------- */
+gds_parnode_t *gds_parnode_open(gds_node_t *node, int nthread)
+{
+    GDS_TRY_PTR({
+        CdAbstractArray *a = dynamic_cast<CdAbstractArray *>(as_obj(node));
+        if (!a) { set_error("node is not an array"); return NULL; }
+        if (nthread < 1) { set_error("nthread should be at least 1"); return NULL; }
+        return as_handle(new ParNode(a, nthread));
+    })
+}
+
+int gds_parnode_close(gds_parnode_t *par)
+{
+    GDS_TRY_INT({
+        if (!par) { set_error("par is NULL"); return -1; }
+        delete as_par(par);
+        return 0;
+    })
+}
+
+int gds_parnode_nthread(gds_parnode_t *par)
+{
+    GDS_TRY_INT({
+        if (!par) { set_error("par is NULL"); return -1; }
+        return as_par(par)->NumThread();
+    })
+}
+
+int gds_parnode_nblock(gds_parnode_t *par)
+{
+    GDS_TRY_INT({
+        if (!par) { set_error("par is NULL"); return -1; }
+        return as_par(par)->NumBlock();
+    })
+}
+
+int gds_parnode_read_data_sel(gds_parnode_t *par, const int32_t *start,
+                              const int32_t *length,
+                              const uint8_t *const *selection, void *buf,
+                              int64_t n, gds_svtype_t out_svtype)
+{
+    GDS_TRY_INT({
+        if (!par) { set_error("par is NULL"); return -1; }
+        if (!buf || !start || !length)
+        { set_error("buf/start/length is NULL"); return -1; }
+        switch (out_svtype)
+        {
+            case GDS_SV_INT8:  case GDS_SV_UINT8:  case GDS_SV_INT16:
+            case GDS_SV_UINT16: case GDS_SV_INT32: case GDS_SV_UINT32:
+            case GDS_SV_INT64: case GDS_SV_UINT64: case GDS_SV_FLOAT32:
+            case GDS_SV_FLOAT64:
+                break;
+            default:
+                set_error("out_svtype is not a numeric type");
+                return -1;
+        }
+        CdAbstractArray &a = as_par(par)->Node();
+        const int nd = a.DimCnt();
+        /* the parts are listed before reading, so check the hyperslab first */
+        int64_t want = 1;
+        for (int d = 0; d < nd; d++)
+        {
+            const C_Int32 dlen = a.GetDLen(d);
+            if (start[d] < 0 || length[d] < 0 || start[d] > dlen ||
+                length[d] > dlen - start[d])
+            { set_error("start/length is out of range"); return -1; }
+            int64_t kept = length[d];
+            if (selection)
+            {
+                const uint8_t *m = selection[d];
+                if (!m) { set_error("a mask of selection is NULL"); return -1; }
+                kept = 0;
+                for (int32_t i = 0; i < length[d]; i++) if (m[i]) kept++;
+            }
+            want *= kept;
+        }
+        if (n < want) { set_error("buffer too small"); return -1; }
+        GDS_TRY_ALLOC(as_par(par)->ReadDataEx((const C_Int32 *)start,
+            (const C_Int32 *)length, (const C_BOOL *const *)selection, buf,
+            (C_SVType)out_svtype));
+        return 0;
+    })
+}
+
+int gds_parnode_run(gds_parnode_t *par,
+                    int (*proc)(gds_node_t *node, int thread, void *param),
+                    void *param)
+{
+    GDS_TRY_INT({
+        if (!par || !proc) { set_error("par/proc is NULL"); return -1; }
+        as_par(par)->Run(proc, param);
         return 0;
     })
 }

@@ -128,8 +128,13 @@ The C API covers:
   genomic subsetting), `gds_read_str` (string arrays → packed UTF-8 + lengths).
 - **write / structure** — `gds_add_folder`, `gds_add_array`, `gds_add_array_dim`
   (multi-dimensional), `gds_append`, `gds_write_data_sub`, `gds_set_compression`
-  + `gds_finalize` (write data → compress → finalize), `gds_rename_node`,
-  `gds_delete_node`.
+  + `gds_finalize` (write data → compress → finalize),
+  `gds_set_compression_nthread` (compressing with multiple threads),
+  `gds_rename_node`, `gds_delete_node`.
+- **threads** — `gds_parnode_open` opens an array for reading with multiple
+  threads, each with its own handle of the file; `gds_parnode_read_data_sel`
+  reads a selection with all of them, `gds_parnode_run` calls a function in
+  each thread with its own node; `gds_parnode_nthread`, `_nblock`, `_close`.
 - **attributes** — `gds_attr_count`/`_name`/`_type`/`_has_attr`, typed getters
   `gds_attr_int`/`_float`/`_str`, setters `gds_attr_set_int`/`_float`/`_str`.
 
