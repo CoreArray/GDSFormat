@@ -1,7 +1,8 @@
 // Reads vl_int and vl_uint arrays through the C API, as a whole and with a
 // selection, including values that take 9 bytes: with a selection, these gave
-// wrong values or a crash before gdsfmt 1.50.3. The arrays are written with
-// the C++ API, since the C API cannot create them.
+// wrong values or a crash before gdsfmt 1.50.3, and gds_svtype() of vl_uint
+// gave the type of signed integers. The arrays are written with the C++ API,
+// since the C API cannot create them.
 //
 //   ./vlint
 #include <CoreArray/CoreArray.h>
@@ -79,6 +80,12 @@ int main()
             if (sel[i] && got[j++] != (k ? (C_UInt64)s[i] : u[i])) ok = 0;
         std::printf("  %s %-10s %s\n", name, "selection", ok ? "ok" : "FAIL");
         if (!ok) { std::printf("    last error: %s\n", gds_last_error()); failed++; }
+
+        // the type of unsigned integers for vl_uint, which was signed before
+        // gdsfmt 1.50.3
+        ok = a && gds_svtype(a) == (k ? svCustomInt : svCustomUInt);
+        std::printf("  %s %-10s %s\n", name, "svtype", ok ? "ok" : "FAIL");
+        if (!ok) failed++;
     }
     gds_close(f);
     std::remove(fn);
