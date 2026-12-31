@@ -18,6 +18,16 @@ CHANGES IN VERSION 1.2.2
   - in C++, `CdSpExStruct::SpRead()` is faster with selected rows or columns,
     and the new `SpReadRun()` reads the non-zero values of successive elements
 
+* update the cloud code according to gdscloud_v1.1.1:
+  - a cloud file can be read with multiple threads by `gds_parnode_*()`: each
+    thread has its own connection, and all threads use the block cache of the
+    file, so a block is downloaded once
+  - in a process created by `fork()`, only the first cloud file read got a new
+    libcurl handle, and the others used the handles of the parent process
+  - with an old libcurl, a transfer could raise SIGPIPE if the server had
+    closed the connection, which ends a program that does not handle it; the
+    signal is now blocked during a transfer
+
 * new functions in the C API:
   - `gds_set_compression_nthread()` compresses an array with multiple threads
   - `gds_parnode_open()` opens an array for reading with multiple threads,
