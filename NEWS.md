@@ -1,3 +1,38 @@
+CHANGES IN VERSION 1.2.2
+========
+
+* update the CoreArray engine according to gdsfmt_v1.50.4:
+  - a new format of sparse arrays, used for the new sparse arrays (`dSpInt8`,
+    ..., `dSpUInt64`, `dSpReal32` and `dSpReal64`): smaller files, but they
+    cannot be read by the previous versions; the existing sparse arrays
+    (`dSparseInt8`, ...) keep their format, and can still be read and
+    appended to
+  - new sparse arrays of packed real numbers, `dSpReal8`, `dSpReal8U`,
+    `dSpReal16` and `dSpReal16U`, stored as 8-bit or 16-bit integers with a
+    scale and without an offset
+  - in C++, `CdAllocArray::SetPackedMode(mode, nthread)` compresses the data
+    with multiple threads; `CdGDSFile::LoadStream(stream, source)` opens a
+    file again for another thread, with the block information of `source`
+    instead of scanning the file; `CdCallbackStream::SetCloneFn()` allows a
+    file opened from callbacks to be opened again
+  - in C++, `CdSpExStruct::SpRead()` is faster with selected rows or columns,
+    and the new `SpReadRun()` reads the non-zero values of successive elements
+
+* new functions in the C API:
+  - `gds_set_compression_nthread()` compresses an array with multiple threads
+  - `gds_parnode_open()` opens an array for reading with multiple threads,
+    each with its own handle of the file, as `GDS_ParNode_*()` in gdsfmt:
+    `gds_parnode_read_data_sel()` reads with all of them, and
+    `gds_parnode_run()` calls a function in each thread with its own node;
+    also `gds_parnode_nthread()`, `gds_parnode_nblock()` and
+    `gds_parnode_close()`
+
+* in C++, an error in a thread of `CParallelBase::RunThreads()` is given to
+  the caller, instead of ending the program: unless `COREARRAY_NO_STD_IN_OUT`
+  is defined (as in R), the engine ended the program, so `dParallel.h` is
+  patched when it is vendored (`scripts/patch-parallel-catch.py`)
+
+
 CHANGES IN VERSION 1.2.1
 ========
 
@@ -20,6 +55,22 @@ CHANGES IN VERSION 1.2.1
   - after `gds_sync()`, a compressed array still being written could not be
     read if the program stopped before it was finalized; now it has the data
     appended before the last `gds_sync()`
+  - if the program stopped after `gds_sync()`, the data appended later (after
+    the file was opened again) to a sparse, `vl_int`, `vl_uint` or
+    variable-length string array were saved at a wrong position
+  - `gds_sync()` did not save the values replaced by `gds_write_data_sub()`,
+    until the file was closed
+  - reading real numbers as integers (e.g., `gds_read_data()` of a `float64`
+    array with `GDS_SV_INT32`) truncated the last one to three values instead
+    of rounding them, and gave wrong values with a selection; in C++, so did
+    appending a real number array to an integer array
+  - `gds_svtype()` of a `vl_uint` array gave the type of signed integers
+  - appending to a matrix without rows succeeded and set its dimensions to
+    zero, or might crash; it now gives an error
+  - appending zeros to a compressed sparse array that could not be written
+    (e.g., in a file opened again) gave no error, but damaged the array
+  - random access to a sparse array was slow if the file had been closed and
+    opened again between many small appends
   - `gds_read_data_sel()` on a `vl_int` or `vl_uint` array could give wrong
     values or crash, if some values took 9 bytes or more
   - appending data that made the last dimension longer than 2^31-1 saved a
@@ -38,6 +89,16 @@ CHANGES IN VERSION 1.2.1
     another one could make it unreadable, copying `vl_int` and `vl_uint`
     arrays did not work, and copying a packed real array (e.g.,
     `packedreal16`) did not keep its offset and scale
+  - in C++, appending to or copying a sparse, run-length encoded, `vl_int`,
+    `vl_uint` or variable-length string array whose last column was
+    incomplete when the file was closed could damage its data, after the file
+    was opened again; the incomplete column is now removed, as in the arrays
+    of the other types
+  - in C++, `ReadDataEx()` might fail on a variable-length string array if no
+    string was selected up to the end; `CdArrayRead::Read()` wrote beyond the
+    output buffer when reading without a margin buffer (unless the margin was
+    zero), and failed if nothing was selected in a dimension other than the
+    margin
   - `CParallelBase::RunThreads()` ignored the errors in the worker threads,
     and returned without waiting for them if the calling thread had an error;
     it now waits for all threads and then throws the first error; the program
@@ -52,13 +113,16 @@ CHANGES IN VERSION 1.2.1
   - a folder, label, virtual folder or file node with a damaged description
     looked empty, and closing the file crashed; now it is a node of unknown
     type, as an array with a damaged description is
-  - reading damaged compressed data, or a run-length encoded or sparse array
-    with a damaged index, could never return or use a huge amount of memory,
-    and a folder containing itself made the traversal of the folders endless
+  - reading damaged compressed data, a run-length encoded or sparse array
+    with a damaged index, or a variable-length string with a damaged length,
+    could never return or use a huge amount of memory, and a folder
+    containing itself made the traversal of the folders endless
   - wrong values could be read without an error: the undamaged elements after
     a failed reading of a damaged array, the undamaged part of a damaged
     variable-length string, `vl_int` or `vl_uint` array, and data compressed
-    with a random-access method if a damaged block was longer than expected
+    with a random-access method if a damaged block was longer than expected,
+    or if the reading of a damaged `ZIP_RA` or `LZMA_RA` block stopped exactly
+    at its end
   - in C++, loading a file cut off at the end, or with zeros at the end (e.g.,
     after a system crash), could fail or never return when errors were
     allowed, and writing to such a file could make all its nodes unreadable
