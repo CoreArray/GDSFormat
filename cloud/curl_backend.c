@@ -22,6 +22,8 @@
 #endif
 #else
 #include <strings.h>
+#include <signal.h>
+#include <pthread.h>
 #endif
 
 
@@ -361,10 +363,46 @@ static void append_error(char *err, size_t err_size, const char *fmt, ...)
 	va_end(ap);
 }
 
+/// (Re)create the libcurl handle
+static void new_curl(CurlBackendData *bd)
+{
+	if (bd->curl) curl_easy_cleanup(bd->curl);
+	bd->curl = curl_easy_init();
+#ifndef _WIN32
+	bd->curl_pid = getpid();
+#endif
+}
+
+/// Call curl_easy_perform() without SIGPIPE, which an old libcurl can raise
+/// if the server has closed the connection. The signal handler of the host
+/// may not work in another thread (e.g. it raises an R error).
+static CURLcode perform_no_sigpipe(CURL *curl)
+{
+#ifdef _WIN32
+	return curl_easy_perform(curl);
+#else
+	sigset_t pipe, old, pending;
+	sigemptyset(&pipe);
+	sigaddset(&pipe, SIGPIPE);
+	sigpending(&pending);
+	const int had = sigismember(&pending, SIGPIPE);
+	pthread_sigmask(SIG_BLOCK, &pipe, &old);
+	CURLcode res = curl_easy_perform(curl);
+	sigpending(&pending);
+	if (!had && sigismember(&pending, SIGPIPE))
+	{
+		int sig;
+		sigwait(&pipe, &sig);
+	}
+	pthread_sigmask(SIG_SETMASK, &old, NULL);
+	return res;
+#endif
+}
+
 /// GET `range_value` into t->body. Returns 0 when a final HTTP response
 /// (of any status) was obtained, -1 on a hard failure (message set).
-static int perform_range(CurlBackendData *bd, const char *range_value,
-	long long offset, Transfer *t)
+static int perform_range(CurlBackendData *bd, CloudStream *cs,
+	const char *range_value, long long offset, Transfer *t)
 {
 	CurlRequest req;
 	req.url[0] = '\0';
@@ -386,7 +424,7 @@ static int perform_range(CurlBackendData *bd, const char *range_value,
 
 	CURL *curl = bd->curl;
 	curl_easy_reset(curl);
-	cloud_curl_setup(curl, &t->tr);
+	cloud_curl_setup(curl, &t->tr, cs);
 	curl_easy_setopt(curl, CURLOPT_USERAGENT, GDSCLOUD_USER_AGENT);
 	curl_easy_setopt(curl, CURLOPT_URL, req.url);
 	curl_easy_setopt(curl, CURLOPT_HTTPHEADER, req.headers);
@@ -404,7 +442,7 @@ static int perform_range(CurlBackendData *bd, const char *range_value,
 		t->body.size = 0;
 		t->body.full = 0;
 		header_state_reset(&t->hdr, offset);
-		t->res = curl_easy_perform(curl);
+		t->res = perform_no_sigpipe(curl);
 		// a transfer aborted by write_cb or header_cb is not a network
 		// failure and must not be retried, whatever code libcurl reports
 		// for it: CURLE_WRITE_ERROR over HTTP/1.1, CURLE_RECV_ERROR over
@@ -430,8 +468,7 @@ static int perform_range(CurlBackendData *bd, const char *range_value,
 		// was aborted, and the next request on it stalls until the
 		// low-speed timeout; discard the handle together with its
 		// connections
-		curl_easy_cleanup(bd->curl);
-		bd->curl = curl_easy_init();
+		new_curl(bd);
 	}
 
 	if (cloud_transfer_interrupted(&t->tr, t->res, bd->provider->name,
@@ -493,17 +530,23 @@ static void format_http_error(CurlBackendData *bd, const Transfer *t)
 /// an aborted transfer, which can fail. Returns 0 on success.
 static int check_curl(CurlBackendData *bd)
 {
-	cloud_check_reinit_curl(&bd->curl);
-	if (!bd->curl) bd->curl = curl_easy_init();
+#ifndef _WIN32
+	if (bd->curl_pid != getpid())
+	{
+		// Destroy the inherited (unsafe) handle and create a fresh one.
+		cloud_check_fork();
+		new_curl(bd);
+	}
+#endif
+	if (!bd->curl) new_curl(bd);
 	if (bd->curl) return 0;
 	set_error(bd, "%s: failed to initialize libcurl", bd->provider->name);
 	return -1;
 }
 
-static long long curl_backend_read_range(void *backend_data, const char *url,
+static long long curl_backend_read_range(void *backend_data, CloudStream *cs,
 	long long offset, long long length, unsigned char *buffer)
 {
-	(void)url;
 	CurlBackendData *bd = (CurlBackendData *)backend_data;
 	if (check_curl(bd) != 0) return -1;
 
@@ -514,7 +557,7 @@ static long long curl_backend_read_range(void *backend_data, const char *url,
 	Transfer t;
 	t.body.buf = buffer;
 	t.body.capacity = length;
-	if (perform_range(bd, range_value, offset, &t) != 0)
+	if (perform_range(bd, cs, range_value, offset, &t) != 0)
 		return -1;
 
 	long code = t.hdr.info.http_code;
@@ -530,9 +573,8 @@ static long long curl_backend_read_range(void *backend_data, const char *url,
 // ignore the Range header answer 200 and are handled via Content-Length.
 // An HTML page instead of the file, e.g. a sign-in page reached through a
 // redirect, is reported here rather than as an invalid GDS header later.
-static long long curl_backend_get_size(void *backend_data, const char *url)
+static long long curl_backend_get_size(void *backend_data, CloudStream *cs)
 {
-	(void)url;
 	CurlBackendData *bd = (CurlBackendData *)backend_data;
 	if (check_curl(bd) != 0) return -1;
 
@@ -540,7 +582,7 @@ static long long curl_backend_get_size(void *backend_data, const char *url)
 	Transfer t;
 	t.body.buf = body_buf;
 	t.body.capacity = (long long)sizeof(body_buf);
-	if (perform_range(bd, "bytes=0-0", 0, &t) != 0)
+	if (perform_range(bd, cs, "bytes=0-0", 0, &t) != 0)
 		return -1;
 
 	const CurlResponseInfo *info = &t.hdr.info;
@@ -581,12 +623,31 @@ static long long curl_backend_get_size(void *backend_data, const char *url)
 	return size;
 }
 
+static void *curl_backend_clone(void *backend_data)
+{
+	// the provider data are not changed after being created, so they are used
+	// by all threads
+	CurlBackendData *src = (CurlBackendData *)backend_data;
+	CurlBackendData *bd = (CurlBackendData *)calloc(1, sizeof(CurlBackendData));
+	if (!bd) return NULL;
+	bd->provider = src->provider;
+	bd->provider_data = src->provider_data;
+	bd->is_clone = 1;
+	new_curl(bd);
+	if (!bd->curl)
+	{
+		free(bd);
+		return NULL;
+	}
+	return bd;
+}
+
 static void curl_backend_close(void *backend_data)
 {
 	CurlBackendData *bd = (CurlBackendData *)backend_data;
 	if (!bd) return;
 	if (bd->curl) curl_easy_cleanup(bd->curl);
-	if (bd->provider && bd->provider->free_data && bd->provider_data)
+	if (!bd->is_clone && bd->provider && bd->provider->free_data && bd->provider_data)
 		bd->provider->free_data(bd->provider_data);
 	free(bd);
 }
@@ -600,6 +661,7 @@ static const char *curl_backend_get_last_error(void *backend_data)
 CloudBackend curl_backend_vtable = {
 	.read_range     = curl_backend_read_range,
 	.get_size       = curl_backend_get_size,
+	.clone          = curl_backend_clone,
 	.close          = curl_backend_close,
 	.get_last_error = curl_backend_get_last_error
 };
@@ -620,7 +682,7 @@ CurlBackendData *curl_backend_create(const CurlProvider *provider,
 	}
 	bd->provider = provider;
 	bd->provider_data = provider_data;
-	bd->curl = curl_easy_init();
+	new_curl(bd);
 	if (!bd->curl)
 	{
 		curl_backend_close(bd);

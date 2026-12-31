@@ -104,7 +104,11 @@ typedef struct CurlProvider {
 typedef struct CurlBackendData {
 	const CurlProvider *provider;
 	void *provider_data;
+	int is_clone;                // 1 if provider_data is of the original one
 	CURL *curl;
+#ifndef _WIN32
+	pid_t curl_pid;              // the process where `curl` was created
+#endif
 	char last_error[CLOUD_MAX_ERROR_LEN];
 } CurlBackendData;
 

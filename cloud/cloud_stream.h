@@ -100,12 +100,17 @@ typedef struct BlockCache {
 // Backend vtable (implemented by the generic curl backend, curl_backend.c)
 // =====================================================================
 
+struct CloudStream;
+
 typedef struct CloudBackend {
-	/// Read a byte range from the URL; return bytes read, or -1 on error
-	long long (*read_range)(void *backend_data, const char *url,
+	/// Read a byte range for the stream; return bytes read, or -1 on error
+	long long (*read_range)(void *backend_data, struct CloudStream *cs,
 		long long offset, long long length, unsigned char *buffer);
 	/// Get total file size; return size, or -1 on error
-	long long (*get_size)(void *backend_data, const char *url);
+	long long (*get_size)(void *backend_data, struct CloudStream *cs);
+	/// Return a backend with its own connection for another thread, using the
+	/// credentials of `backend_data` (closed after the returned one), or NULL
+	void *(*clone)(void *backend_data);
 	/// Free backend resources
 	void (*close)(void *backend_data);
 	/// Get last error message; may return NULL or empty string
@@ -115,16 +120,26 @@ typedef struct CloudBackend {
 
 // =====================================================================
 // Cloud stream structure (passed as user_data to gdsfmt callbacks)
+//
+// A stream is used by one thread at a time. cloud_stream_clone() gives
+// another thread its own stream of the same file: a clone has its own
+// position and connection, and uses the block cache of the original stream
+// (its `owner`), so a block is downloaded once and the cache does not grow
+// with the number of threads.
 // =====================================================================
+
+struct CloudShared;   // what the threads share, defined in cloud_stream.c
 
 typedef struct CloudStream {
 	char url[CLOUD_MAX_URL_LEN];    // resolved HTTP(S) URL
 	long long file_size;             // total file size (-1 if unknown)
 	long long position;              // current read position
-	BlockCache cache;                // block cache
+	BlockCache cache;                // block cache (empty in a clone)
 	CloudBackend backend;            // backend function pointers
 	void *backend_data;              // backend-specific state
 	char last_error[CLOUD_MAX_ERROR_LEN];  // last error message
+	struct CloudStream *owner;       // the original stream, or itself
+	struct CloudShared *shared;      // the same in the owner and its clones
 #ifndef _WIN32
 	pid_t creator_pid;               // pid at creation time (fork detection)
 #endif
@@ -139,6 +154,11 @@ typedef struct CloudStream {
 CloudStream *cloud_stream_create(const char *url,
 	CloudBackend *backend, void *backend_data,
 	long long block_size, long long max_cache_size);
+
+/// Create a stream of the same file for another thread, starting from the
+/// beginning; return NULL on failure. The owner is freed when it and all of
+/// its clones are closed.
+CloudStream *cloud_stream_clone(CloudStream *cs);
 
 /// Read from the cloud stream (updates position)
 long long cloud_stream_read(CloudStream *cs, void *buffer, long long count);
@@ -176,10 +196,16 @@ void cloud_format_error(char *out, size_t out_size,
 /// Set by the host (e.g. the R glue): returns 1 if a user interrupt is
 /// pending, without unwinding the C stack, so that the transfer is aborted
 /// and reported through the normal error path; NULL (the default) never
-/// interrupts
+/// interrupts. It is called in each thread reading a stream: a thread which
+/// can only see that an interrupt is pending, but not handle it, returns 2.
+/// An interrupt found in one thread stops the others reading the same file
 extern int (*cloud_interrupt_hook)(void);
 
+/// Return 1 if reading the stream should stop because of a user interrupt
+int cloud_stream_interrupted(CloudStream *cs);
+
 typedef struct CloudTransfer {
+	CloudStream *stream;         // the stream being read
 	int interrupted;             // set by the progress callback / back-off sleep
 } CloudTransfer;
 
@@ -211,7 +237,7 @@ int cloud_should_retry(CloudTransfer *tr, CURLcode res, CURL *curl,
 
 /// Apply timeouts and the interrupt-checking progress callback to `curl`
 /// (call after curl_easy_reset() and before curl_easy_perform())
-void cloud_curl_setup(CURL *curl, CloudTransfer *tr);
+void cloud_curl_setup(CURL *curl, CloudTransfer *tr, CloudStream *cs);
 
 /// After the transfer: if it was aborted by a user interrupt (during the
 /// transfer or a back-off sleep), write a message into `err` and return 1;
@@ -249,9 +275,8 @@ long long gdscloud_get_max_cache_size(void);
 /// Initialize fork tracking (call once after curl_global_init)
 void cloud_init_fork_tracking(void);
 
-/// Check if we are in a forked child; if so, reinitialize the CURL handle.
-/// Returns 1 if reinitialized, 0 if no action taken.
-int cloud_check_reinit_curl(CURL **curl_ptr);
+/// Check if we are in a forked child; if so, reinitialize libcurl once.
+void cloud_check_fork(void);
 
 
 #ifdef __cplusplus

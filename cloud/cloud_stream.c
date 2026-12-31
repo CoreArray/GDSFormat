@@ -22,7 +22,82 @@
 #else
 #include <strings.h>
 #include <unistd.h>
+#include <pthread.h>
+#include <time.h>
 #endif
+
+
+// =====================================================================
+// Mutex and condition variable
+// =====================================================================
+
+#ifdef _WIN32
+
+typedef SRWLOCK CloudMutex;
+typedef CONDITION_VARIABLE CloudCond;
+#define CLOUD_MUTEX_INIT    SRWLOCK_INIT
+
+static void mutex_init(CloudMutex *m) { InitializeSRWLock(m); }
+static void mutex_done(CloudMutex *m) { (void)m; }
+static void mutex_lock(CloudMutex *m) { AcquireSRWLockExclusive(m); }
+static void mutex_unlock(CloudMutex *m) { ReleaseSRWLockExclusive(m); }
+static void cond_init(CloudCond *c) { InitializeConditionVariable(c); }
+static void cond_done(CloudCond *c) { (void)c; }
+static void cond_broadcast(CloudCond *c) { WakeAllConditionVariable(c); }
+/// wait for at most 0.1 second
+static void cond_wait(CloudCond *c, CloudMutex *m)
+{
+	SleepConditionVariableSRW(c, m, 100, 0);
+}
+
+#else
+
+typedef pthread_mutex_t CloudMutex;
+typedef pthread_cond_t CloudCond;
+#define CLOUD_MUTEX_INIT    PTHREAD_MUTEX_INITIALIZER
+
+static void mutex_init(CloudMutex *m) { pthread_mutex_init(m, NULL); }
+static void mutex_done(CloudMutex *m) { pthread_mutex_destroy(m); }
+static void mutex_lock(CloudMutex *m) { pthread_mutex_lock(m); }
+static void mutex_unlock(CloudMutex *m) { pthread_mutex_unlock(m); }
+static void cond_init(CloudCond *c) { pthread_cond_init(c, NULL); }
+static void cond_done(CloudCond *c) { pthread_cond_destroy(c); }
+static void cond_broadcast(CloudCond *c) { pthread_cond_broadcast(c); }
+/// wait for at most 0.1 second
+static void cond_wait(CloudCond *c, CloudMutex *m)
+{
+	struct timespec t;
+	clock_gettime(CLOCK_REALTIME, &t);
+	t.tv_nsec += 100000000L;
+	if (t.tv_nsec >= 1000000000L) { t.tv_sec++; t.tv_nsec -= 1000000000L; }
+	pthread_cond_timedwait(c, m, &t);
+}
+
+#endif
+
+/// for the global variables changed while reading
+static CloudMutex g_lock = CLOUD_MUTEX_INIT;
+
+
+// =====================================================================
+// What a stream and its clones share
+// =====================================================================
+
+/// a block being downloaded by one of the threads
+typedef struct CloudFetch {
+	long long offset;
+	struct CloudFetch *next;
+} CloudFetch;
+
+typedef struct CloudShared {
+	CloudMutex lock;        // for the members below, the cache and file_size
+	CloudCond cond;         // signaled when a download has finished
+	int num_streams;        // the number of streams, including the owner
+	int interrupted;        // 0: no, 1: not reported by the owner yet, 2: yes
+	CloudFetch *fetching;   // the blocks being downloaded
+	void **idle;            // the connections of the closed clones, for new ones
+	int num_idle;
+} CloudShared;
 
 
 // =====================================================================
@@ -40,26 +115,20 @@ void cloud_init_fork_tracking(void)
 #endif
 }
 
-int cloud_check_reinit_curl(CURL **curl_ptr)
+void cloud_check_fork(void)
 {
 #ifndef _WIN32
 	pid_t cur_pid = getpid();
+	mutex_lock(&g_lock);
 	if (g_curl_init_pid != 0 && cur_pid != g_curl_init_pid)
 	{
 		// We are in a forked child process.
 		// Re-initialize libcurl global state (safe to call again per docs).
 		curl_global_init(CURL_GLOBAL_ALL);
-		// Destroy the inherited (unsafe) handle and create a fresh one.
-		if (curl_ptr && *curl_ptr)
-		{
-			curl_easy_cleanup(*curl_ptr);
-			*curl_ptr = curl_easy_init();
-		}
 		g_curl_init_pid = cur_pid;
-		return 1;
 	}
+	mutex_unlock(&g_lock);
 #endif
-	return 0;
 }
 
 
@@ -281,10 +350,15 @@ int cloud_set_ca_bundle(const char *path)
 
 int (*cloud_interrupt_hook)(void) = NULL;
 
-/// 1 if an interrupt is pending, as reported by the host's hook
-static int pending_interrupt(void)
+int cloud_stream_interrupted(CloudStream *cs)
 {
-	return cloud_interrupt_hook ? cloud_interrupt_hook() : 0;
+	CloudShared *sh = cs->shared;
+	int rv = cloud_interrupt_hook ? cloud_interrupt_hook() : 0;
+	mutex_lock(&sh->lock);
+	if (rv) sh->interrupted = (rv == 1 && cs != cs->owner) ? 1 : 2;
+	rv = (sh->interrupted != 0);
+	mutex_unlock(&sh->lock);
+	return rv;
 }
 
 #if LIBCURL_VERSION_NUM >= 0x072000
@@ -299,7 +373,7 @@ static int xferinfo_cb(void *clientp, double dltotal, double dlnow,
 	(void)dltotal; (void)dlnow; (void)ultotal; (void)ulnow;
 #endif
 	CloudTransfer *tr = (CloudTransfer *)clientp;
-	if (pending_interrupt())
+	if (cloud_stream_interrupted(tr->stream))
 	{
 		tr->interrupted = 1;
 		return 1;   // non-zero aborts the transfer
@@ -307,8 +381,9 @@ static int xferinfo_cb(void *clientp, double dltotal, double dlnow,
 	return 0;
 }
 
-void cloud_curl_setup(CURL *curl, CloudTransfer *tr)
+void cloud_curl_setup(CURL *curl, CloudTransfer *tr, CloudStream *cs)
 {
+	tr->stream = cs;
 	tr->interrupted = 0;
 	curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, g_connect_timeout);
 	curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
@@ -351,7 +426,10 @@ void cloud_set_max_retries(int max_retries)
 
 long long cloud_total_retries(void)
 {
-	return g_total_retries;
+	mutex_lock(&g_lock);
+	long long n = g_total_retries;
+	mutex_unlock(&g_lock);
+	return n;
 }
 
 static int curl_error_is_transient(CURLcode res)
@@ -393,14 +471,14 @@ static void sleep_ms(int ms)
 }
 
 /// sleep for `ms` milliseconds in small steps; return 1 if interrupted
-static int interruptible_sleep(int ms)
+static int interruptible_sleep(CloudStream *cs, int ms)
 {
 	while (ms > 0)
 	{
 		int step = (ms < 100) ? ms : 100;
 		sleep_ms(step);
 		ms -= step;
-		if (pending_interrupt()) return 1;
+		if (cloud_stream_interrupted(cs)) return 1;
 	}
 	return 0;
 }
@@ -423,12 +501,14 @@ int cloud_should_retry(CloudTransfer *tr, CURLcode res, CURL *curl,
 
 	// 0.5 s, 1 s, 2 s, 4 s, 8 s, 8 s, ...
 	int backoff_ms = 500 << ((attempt < 4) ? attempt : 4);
-	if (interruptible_sleep(backoff_ms))
+	if (interruptible_sleep(tr->stream, backoff_ms))
 	{
 		tr->interrupted = 1;
 		return 0;
 	}
+	mutex_lock(&g_lock);
 	g_total_retries++;
+	mutex_unlock(&g_lock);
 	return 1;
 }
 
@@ -443,6 +523,17 @@ CloudStream *cloud_stream_create(const char *url,
 {
 	CloudStream *cs = (CloudStream *)calloc(1, sizeof(CloudStream));
 	if (!cs) return NULL;
+	CloudShared *sh = (CloudShared *)calloc(1, sizeof(CloudShared));
+	if (!sh)
+	{
+		free(cs);
+		return NULL;
+	}
+	mutex_init(&sh->lock);
+	cond_init(&sh->cond);
+	sh->num_streams = 1;
+	cs->owner = cs;
+	cs->shared = sh;
 
 	// copy URL
 	strncpy(cs->url, url, CLOUD_MAX_URL_LEN - 1);
@@ -465,94 +556,185 @@ CloudStream *cloud_stream_create(const char *url,
 	return cs;
 }
 
-long long cloud_stream_read(CloudStream *cs, void *buffer, long long count)
+CloudStream *cloud_stream_clone(CloudStream *cs)
 {
-	if (!cs || count <= 0) return 0;
+	if (!cs || !cs->backend.clone) return NULL;
+	CloudStream *own = cs->owner;
+	CloudShared *sh = own->shared;
+	CloudStream *s = (CloudStream *)calloc(1, sizeof(CloudStream));
+	if (!s) return NULL;
+	memcpy(s->url, own->url, sizeof(s->url));
+	s->file_size = -1;  // see that of the owner
+	s->backend = own->backend;
+	s->owner = own;
+	s->shared = sh;
+#ifndef _WIN32
+	s->creator_pid = getpid();
+#endif
 
+	// use a connection which is still open, if any
+	mutex_lock(&sh->lock);
+	if (sh->num_idle > 0) s->backend_data = sh->idle[--sh->num_idle];
+	mutex_unlock(&sh->lock);
+	if (!s->backend_data)
+		s->backend_data = own->backend.clone(own->backend_data);
+	if (!s->backend_data)
+	{
+		free(s);
+		return NULL;
+	}
+
+	mutex_lock(&sh->lock);
+	sh->num_streams++;
+	sh->interrupted = 0;
+	mutex_unlock(&sh->lock);
+	return s;
+}
+
+/// Set the error message of the stream
+static void set_error(CloudStream *cs, const char *msg)
+{
+	snprintf(cs->last_error, sizeof(cs->last_error), "%s", msg);
+}
+
+/// Copy the error message of the backend to the stream
+static void copy_error(CloudStream *cs)
+{
+	if (!cs->backend.get_last_error) return;
+	const char *err = cs->backend.get_last_error(cs->backend_data);
+	if (err && err[0]) set_error(cs, err);
+}
+
+/// Called before reading, return 0 if it should stop because of an interrupt
+static int begin_read(CloudStream *cs)
+{
+	CloudStream *own = cs->owner;
+	CloudShared *sh = own->shared;
+	mutex_lock(&sh->lock);
 #ifndef _WIN32
 	// Fork detection: if we are in a child process, clear stale cache
 	// and force re-query of file size through the fresh CURL handle.
-	if (cs->creator_pid != 0 && getpid() != cs->creator_pid)
+	if (own->creator_pid != 0 && getpid() != own->creator_pid)
 	{
-		cache_clear_all(&cs->cache);
-		cs->file_size = -1;
-		cs->creator_pid = getpid();
+		cache_clear_all(&own->cache);
+		own->file_size = -1;
+		own->creator_pid = getpid();
 	}
 #endif
+	// the owner gives the error of an interrupt once, and its clones stop until
+	// it reads again
+	int stop = (sh->interrupted == 1) || (sh->interrupted && cs != own);
+	if (cs == own) sh->interrupted = stop ? 2 : 0;
+	mutex_unlock(&sh->lock);
+	if (stop) set_error(cs, "transfer interrupted by the user");
+	return !stop;
+}
 
-	// ensure file size is known
-	if (cs->file_size < 0)
+/// Get a block from the cache, or download it; return NULL on failure. The
+/// lock should be held by the caller, and it is released during a download.
+static CacheBlock *get_block(CloudStream *cs, long long offset,
+	long long file_size)
+{
+	BlockCache *bc = &cs->owner->cache;
+	CloudShared *sh = cs->shared;
+
+	// wait if another thread is downloading it
+	for (;;)
 	{
-		cs->file_size = cs->backend.get_size(cs->backend_data, cs->url);
-		if (cs->file_size < 0)
+		CloudFetch *p = sh->fetching;
+		while (p && p->offset != offset) p = p->next;
+		if (!p) break;
+		cond_wait(&sh->cond, &sh->lock);
+		mutex_unlock(&sh->lock);
+		int stop = cloud_stream_interrupted(cs);
+		mutex_lock(&sh->lock);
+		if (stop)
 		{
-			if (cs->backend.get_last_error)
-			{
-				const char *err = cs->backend.get_last_error(cs->backend_data);
-				if (err && err[0])
-				{
-					strncpy(cs->last_error, err, CLOUD_MAX_ERROR_LEN - 1);
-					cs->last_error[CLOUD_MAX_ERROR_LEN - 1] = '\0';
-				}
-			}
-			return -1;
+			set_error(cs, "transfer interrupted by the user");
+			return NULL;
 		}
 	}
+	CacheBlock *blk = cache_get(bc, offset);
+	if (blk) return blk;
+
+	// fetch from backend
+	CloudFetch self;
+	self.offset = offset;
+	self.next = sh->fetching;
+	sh->fetching = &self;
+	mutex_unlock(&sh->lock);
+
+	long long fetch_size = bc->block_size;
+	if (offset + fetch_size > file_size) fetch_size = file_size - offset;
+	long long got = -1;
+	unsigned char *tmpbuf = (unsigned char *)malloc((size_t)fetch_size);
+	if (tmpbuf)
+	{
+		got = cs->backend.read_range(cs->backend_data, cs, offset, fetch_size,
+			tmpbuf);
+		if (got <= 0) copy_error(cs);
+	}
+
+	mutex_lock(&sh->lock);
+	if (got > 0)
+	{
+		// the limit of the cache should allow two blocks for each thread, so
+		// they do not remove the blocks in use from the cache
+		const int max_blocks = bc->max_blocks;
+		if (sh->num_streams > 1 && max_blocks < 2 * sh->num_streams)
+			bc->max_blocks = 2 * sh->num_streams;
+		blk = cache_put(bc, offset, tmpbuf, got);
+		bc->max_blocks = max_blocks;
+	}
+	CloudFetch **pp = &sh->fetching;
+	while (*pp != &self) pp = &(*pp)->next;
+	*pp = self.next;
+	cond_broadcast(&sh->cond);
+	free(tmpbuf);
+	return blk;
+}
+
+long long cloud_stream_read(CloudStream *cs, void *buffer, long long count)
+{
+	if (!cs || count <= 0) return 0;
+	if (!begin_read(cs)) return -1;
+	CloudShared *sh = cs->shared;
+
+	// ensure file size is known
+	const long long file_size = cloud_stream_getsize(cs);
+	if (file_size < 0) return -1;
 
 	// clamp to remaining bytes
-	if (cs->position >= cs->file_size) return 0;
-	if (cs->position + count > cs->file_size)
-		count = cs->file_size - cs->position;
+	if (cs->position >= file_size) return 0;
+	if (cs->position + count > file_size)
+		count = file_size - cs->position;
 
 	long long total_read = 0;
 	unsigned char *out = (unsigned char *)buffer;
+	const long long block_size = cs->owner->cache.block_size;
 
 	while (count > 0)
 	{
 		// which cache block does position fall in?
-		long long block_offset = (cs->position / cs->cache.block_size)
-			* cs->cache.block_size;
+		long long block_offset = (cs->position / block_size) * block_size;
 		long long offset_in_block = cs->position - block_offset;
 
-		CacheBlock *blk = cache_get(&cs->cache, block_offset);
+		mutex_lock(&sh->lock);
+		CacheBlock *blk = get_block(cs, block_offset, file_size);
 		if (!blk)
 		{
-			// fetch from backend
-			long long fetch_size = cs->cache.block_size;
-			if (block_offset + fetch_size > cs->file_size)
-				fetch_size = cs->file_size - block_offset;
-
-			unsigned char *tmpbuf = (unsigned char *)malloc((size_t)fetch_size);
-			if (!tmpbuf) return (total_read > 0) ? total_read : -1;
-
-			long long got = cs->backend.read_range(cs->backend_data,
-				cs->url, block_offset, fetch_size, tmpbuf);
-			if (got <= 0)
-			{
-				if (cs->backend.get_last_error)
-				{
-					const char *err = cs->backend.get_last_error(cs->backend_data);
-					if (err && err[0])
-					{
-						strncpy(cs->last_error, err, CLOUD_MAX_ERROR_LEN - 1);
-						cs->last_error[CLOUD_MAX_ERROR_LEN - 1] = '\0';
-					}
-				}
-				free(tmpbuf);
-				return (total_read > 0) ? total_read : -1;
-			}
-
-			blk = cache_put(&cs->cache, block_offset, tmpbuf, got);
-			free(tmpbuf);
-			if (!blk) return (total_read > 0) ? total_read : -1;
+			mutex_unlock(&sh->lock);
+			return (total_read > 0 && !cloud_stream_interrupted(cs)) ?
+				total_read : -1;
 		}
-
 		// copy available bytes from this block
 		long long avail = blk->valid_size - offset_in_block;
-		if (avail <= 0) break;
 		if (avail > count) avail = count;
+		if (avail > 0)
+			memcpy(out, blk->data + offset_in_block, (size_t)avail);
+		mutex_unlock(&sh->lock);
 
-		memcpy(out, blk->data + offset_in_block, (size_t)avail);
+		if (avail <= 0) break;
 		out += avail;
 		cs->position += avail;
 		total_read += avail;
@@ -566,25 +748,6 @@ long long cloud_stream_seek(CloudStream *cs, long long offset, int origin)
 {
 	if (!cs) return -1;
 
-	// ensure file size is known for soEnd
-	if (cs->file_size < 0 && origin == 2)
-	{
-		cs->file_size = cs->backend.get_size(cs->backend_data, cs->url);
-		if (cs->file_size < 0)
-		{
-			if (cs->backend.get_last_error)
-			{
-				const char *err = cs->backend.get_last_error(cs->backend_data);
-				if (err && err[0])
-				{
-					strncpy(cs->last_error, err, CLOUD_MAX_ERROR_LEN - 1);
-					cs->last_error[CLOUD_MAX_ERROR_LEN - 1] = '\0';
-				}
-			}
-			return -1;
-		}
-	}
-
 	long long new_pos;
 	switch (origin)
 	{
@@ -595,7 +758,9 @@ long long cloud_stream_seek(CloudStream *cs, long long offset, int origin)
 			new_pos = cs->position + offset;
 			break;
 		case 2:  // soEnd
-			new_pos = cs->file_size + offset;
+			new_pos = cloud_stream_getsize(cs);
+			if (new_pos < 0) return -1;
+			new_pos += offset;
 			break;
 		default:
 			return -1;
@@ -609,20 +774,23 @@ long long cloud_stream_seek(CloudStream *cs, long long offset, int origin)
 long long cloud_stream_getsize(CloudStream *cs)
 {
 	if (!cs) return -1;
-	if (cs->file_size < 0)
+	CloudStream *own = cs->owner;
+	CloudShared *sh = own->shared;
+	mutex_lock(&sh->lock);
+	long long size = own->file_size;
+	mutex_unlock(&sh->lock);
+	if (size < 0)
 	{
-		cs->file_size = cs->backend.get_size(cs->backend_data, cs->url);
-		if (cs->file_size < 0 && cs->backend.get_last_error)
+		size = cs->backend.get_size(cs->backend_data, cs);
+		if (size >= 0)
 		{
-			const char *err = cs->backend.get_last_error(cs->backend_data);
-			if (err && err[0])
-			{
-				strncpy(cs->last_error, err, CLOUD_MAX_ERROR_LEN - 1);
-				cs->last_error[CLOUD_MAX_ERROR_LEN - 1] = '\0';
-			}
-		}
+			mutex_lock(&sh->lock);
+			own->file_size = size;
+			mutex_unlock(&sh->lock);
+		} else
+			copy_error(cs);
 	}
-	return cs->file_size;
+	return size;
 }
 
 const char *cloud_stream_get_last_error(CloudStream *cs)
@@ -634,8 +802,36 @@ const char *cloud_stream_get_last_error(CloudStream *cs)
 void cloud_stream_close(CloudStream *cs)
 {
 	if (!cs) return;
-	cache_free(&cs->cache);
-	if (cs->backend.close)
-		cs->backend.close(cs->backend_data);
-	free(cs);
+	CloudStream *own = cs->owner;
+	CloudShared *sh = own->shared;
+
+	mutex_lock(&sh->lock);
+	const int n = --sh->num_streams;
+	if (cs != own)
+	{
+		// keep the connection for a new clone
+		void **p = (void **)realloc(sh->idle,
+			sizeof(void *) * (size_t)(sh->num_idle + 1));
+		if (p)
+		{
+			sh->idle = p;
+			sh->idle[sh->num_idle++] = cs->backend_data;
+		} else
+			cs->backend.close(cs->backend_data);
+	}
+	mutex_unlock(&sh->lock);
+	if (cs != own) free(cs);
+	if (n > 0) return;
+
+	// the last one
+	for (int i = 0; i < sh->num_idle; i++)
+		own->backend.close(sh->idle[i]);
+	if (own->backend.close)
+		own->backend.close(own->backend_data);
+	cache_free(&own->cache);
+	free(sh->idle);
+	cond_done(&sh->cond);
+	mutex_done(&sh->lock);
+	free(sh);
+	free(own);
 }
