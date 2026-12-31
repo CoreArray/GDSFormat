@@ -26,10 +26,13 @@
 // If not, see <http://www.gnu.org/licenses/>.
 
 #include "dStruct.h"
+#include "dParallel.h"
 #include <memory>
 #include <algorithm>
 #include <typeinfo>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <ctime>
 
 
@@ -81,6 +84,17 @@ bool CdVarLenIndex::Match(C_Int64 Index, SIZE64 Pos) const
 	TdGDSPos p;
 	BYTE_LE<CdStream>(fStream) >> p;
 	return (SIZE64(p) == Pos) || (SIZE64(p) < i * STRIDE);  // or a gap
+}
+
+bool CdVarLenIndex::Confirm(C_Int64 Index, SIZE64 Pos) const
+{
+	const C_Int64 i = Index / STRIDE;
+	if (!fStream || (i < 1) || (i > fStream->GetSize() / GDS_POS_SIZE))
+		return false;
+	fStream->SetPosition((i-1)*GDS_POS_SIZE);
+	TdGDSPos p;
+	BYTE_LE<CdStream>(fStream) >> p;
+	return SIZE64(p) == Pos;
 }
 
 void CdVarLenIndex::Store(C_Int64 Index, SIZE64 Pos)
@@ -850,7 +864,7 @@ static bool fill_selection(C_Int32 DimSize, const C_BOOL Selection[],
 		// find the first
 		const C_BOOL *s = Selection;
 		OutStart = 0;
-		for (C_Int32 D = DimSize; D >= 0; D--)
+		for (C_Int32 D = DimSize; D > 0; D--)
 		{
 			if (*s) break;
 			s ++; OutStart ++;
@@ -864,7 +878,7 @@ static bool fill_selection(C_Int32 DimSize, const C_BOOL Selection[],
 		// find the last
 		s = Selection + DimSize - 1;
 		C_Int32 _st = DimSize - 1;
-		for (C_Int32 D = DimSize; D >= 0; D--)
+		for (C_Int32 D = DimSize; D > 0; D--)
 		{
 			if (*s) break;
 			s --; _st --;
@@ -968,6 +982,8 @@ static const char *ERR_DIM_INDEX_VAL = "Invalid %d-th dimension size: %d.";
 static const char *ERR_APPEND_SV     = "Invalid 'InSV' in 'CdAllocArray::Append'.";
 static const char *ERR_APPEND_LEN    =
 	"Too many elements to append: the length of the dimension along which data are appended should not be greater than %d.";
+static const char *ERR_APPEND_DIM    =
+	"No data can be appended, since the length of another dimension is zero.";
 static const char *ERR_SETDLEN_VARLEN =
 	"Only the dimension along which data are appended can be resized, since the elements are of variable length.";
 static const char *ERR_PACKED_MODE   = "Invalid packed/compression method '%s'.";
@@ -1006,6 +1022,7 @@ CdAllocArray::CdAllocArray(ssize_t vElmSize): CdAbstractArray()
 	vAlloc_Ptr = vCnt_Ptr = 0;
 	fNeedUpdate = false;
 	fSyncCount = -1;
+	fHasTail = false;
 }
 
 CdAllocArray::~CdAllocArray()
@@ -1069,6 +1086,7 @@ void CdAllocArray::ResetDim(const C_Int32 DimLen[], int DCnt)
 
 	if (TotCnt > fTotalCount)
 	{
+		if (fHasTail) _RemoveTail();
 		CdIterator I = IterEnd();
 		fAllocator.SetSize(AllocSize(TotCnt));
 		IterInit(I, TotCnt - fTotalCount);
@@ -1078,6 +1096,7 @@ void CdAllocArray::ResetDim(const C_Int32 DimLen[], int DCnt)
 		IterOffset(I, TotCnt);
 		IterDone(I, fTotalCount - TotCnt);
 		fAllocator.SetSize(AllocSize(TotCnt));
+		fHasTail = false;
 	}
 	fTotalCount = TotCnt;
 
@@ -1237,11 +1256,12 @@ void CdAllocArray::Synchronize()
 {
 	CdAbstractArray::Synchronize();
 
-	if (fGDSStream && (!fGDSStream->ReadOnly()) && fNeedUpdate)
+	if (fGDSStream && !fGDSStream->ReadOnly())
 	{
+		// data may have been written after the last update
 		if (fAllocator.BufStream())
 			fAllocator.BufStream()->FlushWrite();
-		UpdateInfo(NULL);
+		if (fNeedUpdate) UpdateInfo(NULL);
 	}
 }
 
@@ -1303,7 +1323,305 @@ void CdAllocArray::CloseWriter()
 	}
 }
 
+/// writes the progress file, and removes it in the destructor -- on both normal
+/// completion and if an exception is thrown midway through the copy loop
+struct COREARRAY_DLL_LOCAL TRecodeProgress
+{
+	string FileName;  // the progress file itself
+	string GDSName, NodeName;
+	time_t Start;
+	int LastPercent;
+	TRecodeProgress(const string &fn, const string &gds,
+		const string &node):
+		FileName(fn), GDSName(gds), NodeName(node),
+		Start(time(NULL)), LastPercent(-1) {}
+	~TRecodeProgress() { remove(FileName.c_str()); }
+	void Update(SIZE64 Done, SIZE64 Total)
+	{
+		// only rewrite when the integer percent changes, so
+		// at most ~101 tiny writes happen for a whole array
+		int Percent = (Total > 0) ?
+			(int)(100.0 * Done / Total) : 100;
+		if (Percent == LastPercent) return;
+		LastPercent = Percent;
+		FILE *F = fopen(FileName.c_str(), "w");
+		if (!F) return;
+		// estimate the remaining time from the average rate
+		char eta[64];
+		double Elapsed = difftime(time(NULL), Start);
+		if ((Done > 0) && (Done < Total) && (Elapsed > 0))
+		{
+			long r = (long)(Elapsed *
+				(double)(Total - Done) / Done + 0.5);
+			snprintf(eta, sizeof(eta), "%ld:%02ld:%02ld",
+				r/3600, (r/60)%60, r%60);
+		} else
+			snprintf(eta, sizeof(eta), "--:--:--");
+		fprintf(F, "File: %s\nNode: %s\n"
+			"%d%%, %lld/%lld bytes, ETA %s\n",
+			GDSName.c_str(), NodeName.c_str(),
+			Percent, (long long)Done, (long long)Total, eta);
+		fclose(F);
+	}
+};
+
+
+/// a view of a stream for a thread, with its own position and buffer
+/** All of the views of a stream share the mutex, so the threads can read the
+ *  stream at the same time. **/
+class COREARRAY_DLL_LOCAL CdSharedStream: public CdStream
+{
+public:
+	CdSharedStream(CdStream &Source, SIZE64 Size, CdThreadMutex &Mutex):
+		CdStream(), fSource(Source), fMutex(Mutex), fBuffer(256*1024)
+	{
+		fSize = Size;
+		fPosition = fBufStart = fBufEnd = 0;
+	}
+
+	virtual ssize_t Read(void *Buffer, ssize_t Count)
+	{
+		C_UInt8 *p = (C_UInt8*)Buffer;
+		while ((Count > 0) && (fPosition < fSize))
+		{
+			if ((fPosition < fBufStart) || (fPosition >= fBufEnd))
+			{
+				TdAutoMutex Auto(&fMutex);
+				fSource.SetPosition(fPosition);
+				const ssize_t n = fSource.Read(&fBuffer[0], fBuffer.size());
+				fBufStart = fBufEnd = fPosition;
+				if (n <= 0) break;
+				fBufEnd += n;
+			}
+			ssize_t n = fBufEnd - fPosition;
+			if (n > Count) n = Count;
+			memcpy(p, &fBuffer[fPosition - fBufStart], n);
+			p += n; fPosition += n; Count -= n;
+		}
+		return p - (C_UInt8*)Buffer;
+	}
+
+	virtual ssize_t Write(const void *Buffer, ssize_t Count)
+	{
+		throw ErrStream("CdSharedStream is read-only.");
+	}
+
+	virtual SIZE64 Seek(SIZE64 Offset, TdSysSeekOrg Origin)
+	{
+		if (Origin == soCurrent)
+			Offset += fPosition;
+		else if (Origin == soEnd)
+			Offset += fSize;
+		if ((Offset < 0) || (Offset > fSize))
+			throw ErrStream("CdSharedStream: invalid position.");
+		return (fPosition = Offset);
+	}
+
+	virtual SIZE64 GetSize() { return fSize; }
+
+	virtual void SetSize(SIZE64 NewSize)
+	{
+		throw ErrStream("CdSharedStream is read-only.");
+	}
+
+private:
+	CdStream &fSource;
+	CdThreadMutex &fMutex;
+	vector<C_UInt8> fBuffer;  ///< the data in [fBufStart, fBufEnd)
+	SIZE64 fSize, fPosition, fBufStart, fBufEnd;
+};
+
+
+/// decompresses and compresses the data with multiple threads
+/** The uncompressed data are divided into segments evenly. Each thread takes
+ *  the next segment, and compresses it into its own temporary file. Then the
+ *  compressed blocks are copied in the order of segments. **/
+class COREARRAY_DLL_LOCAL CdParRecode
+{
+public:
+	/// OldPipe is NULL if the data in Source are not compressed
+	CdParRecode(CdStream &Source, CdPipeMgrItem *OldPipe, CdPipeMgrItem &NewPipe,
+		SIZE64 TotalSize, int nSegment, int nThread, const string &GDSName,
+		const string &NodeName): fSource(Source), fOldPipe(OldPipe),
+		fNewPipe(NewPipe), fSegment(nSegment)
+	{
+		fSourceSize = Source.GetSize();
+		fTotalSize = TotalSize;
+		// a multiple of 16 bytes is better for compressing numbers
+		fSegSize = (TotalSize / nSegment) & ~SIZE64(15);
+		fNext = 0; fDone = 0;
+		// the temporary files are created in the main thread
+		if (nThread > nSegment) nThread = nSegment;
+		fTemp.List.reserve(nThread);
+		for (int i=0; i < nThread; i++)
+		{
+			fTemp.List.push_back(new CdTempStream);
+			fTemp.List.back()->AddRef();
+		}
+		fProgress.reset(new TRecodeProgress(fTemp.List[0]->FileName() +
+			".progress.txt", GDSName, NodeName));
+		fProgress->Update(0, fTotalSize);
+	}
+
+	/// compress all of the segments
+	void Compress()
+	{
+		Parallel::CParallelBase threads(fTemp.List.size());
+		threads.RunThreads(ThreadProc, this);
+	}
+
+	/// save the compressed data to Dest
+	void Save(CdStream &Dest)
+	{
+		Dest.SetPosition(0);
+		TdAutoRef<CdBufStream> Output(new CdBufStream(&Dest));
+		fNewPipe.PushWritePipe(*Output);
+		for (size_t i=0; i < fSegment.size(); i++)
+		{
+			CdTempStream *s = fTemp.List[fSegment[i].Thread];
+			s->SetPosition(fSegment[i].Start);
+			TdAutoRef<CdBufStream> Input(new CdBufStream(s));
+			fNewPipe.PushReadPipe(*Input);
+			// copy the compressed blocks without decompressing them
+			Output->Stream()->CopyFrom(*Input->Stream(), 0, SegLength(i));
+		}
+		Output->FlushWrite();
+		fNewPipe.ClosePipe(*Output);
+		fNewPipe.GetStreamInfo(Output.get());
+	}
+
+	/// return the number of segments, or 1 if one thread should be used
+	/** It depends on the data only, so the compressed data do not depend on
+	 *  the number of threads if there is more than one. **/
+	static int NumSegment(CdPipeMgrItem *OldPipe, CdPipeMgrItem *NewPipe,
+		SIZE64 TotalSize)
+	{
+		if (!NewPipe || !IsRandomAccess(*NewPipe)) return 1;
+		if (OldPipe && !IsRandomAccess(*OldPipe)) return 1;
+		// e.g., "LZMA_RA.ultra:4M", or "ZIP_RA" with the default block size
+		const string s = NewPipe->CoderParam();
+		// each thread would need more than 5GB
+		if (s.find("ultra") != string::npos) return 1;
+		SIZE64 BlockSize = 256*1024;
+		const size_t p = s.find(':');
+		if (p != string::npos)
+		{
+			BlockSize = atoi(s.c_str() + p + 1);
+			BlockSize *= (s[s.size()-1] == 'M') ? 1024*1024 : 1024;
+		}
+		// a segment has several compressed blocks, since the last one is short
+		SIZE64 MinSize = 4*1024*1024;
+		if (MinSize < 16*BlockSize) MinSize = 16*BlockSize;
+		const SIZE64 n = TotalSize / MinSize;
+		return (n > 64) ? 64 : ((n > 1) ? n : 1);
+	}
+
+private:
+	/// a compressed segment in the temporary file of a thread
+	struct TSegment
+	{
+		int Thread;
+		SIZE64 Start;
+	};
+	/// the temporary files, which are removed in the destructor
+	struct TTempFile
+	{
+		vector<CdTempStream*> List;
+		~TTempFile()
+			{ for (size_t i=0; i < List.size(); i++) List[i]->Release(); }
+	};
+
+	CdStream &fSource;
+	SIZE64 fSourceSize;
+	CdPipeMgrItem *fOldPipe, &fNewPipe;
+	SIZE64 fTotalSize;  ///< the size of uncompressed data
+	SIZE64 fSegSize;    ///< the size of a segment, except the last one
+	vector<TSegment> fSegment;
+	TTempFile fTemp;    ///< a temporary file for each thread
+	unique_ptr<TRecodeProgress> fProgress;
+	size_t fNext;       ///< the next segment
+	SIZE64 fDone;       ///< the size of data which have been compressed
+	CdThreadMutex fMutex;        ///< for fNext, fDone and fProgress
+	CdThreadMutex fSourceMutex;  ///< for reading fSource
+
+	/// the uncompressed size of the i-th segment
+	SIZE64 SegLength(size_t i) const
+	{
+		return (i+1 < fSegment.size()) ? fSegSize : (fTotalSize - fSegSize*i);
+	}
+
+	/// whether the compressed blocks are independent
+	static bool IsRandomAccess(const CdPipeMgrItem &Pipe)
+	{
+		const string s = Pipe.Coder();
+		return (s.size() > 3) && (s.compare(s.size()-3, 3, "_ra") == 0);
+	}
+
+	/// compress the segments until there is no more
+	void Run(int Thread)
+	{
+		TdAutoRef<CdBufStream> Input(new CdBufStream(
+			new CdSharedStream(fSource, fSourceSize, fSourceMutex)));
+		if (fOldPipe) fOldPipe->PushReadPipe(*Input);
+		CdTempStream *Temp = fTemp.List[Thread];
+		vector<C_UInt8> Buffer(COREARRAY_STREAM_BUFFER);
+		while (true)
+		{
+			size_t i;
+			{
+				TdAutoMutex Auto(&fMutex);
+				if (fNext >= fSegment.size()) break;
+				i = fNext ++;
+			}
+			fSegment[i].Thread = Thread;
+			fSegment[i].Start = Temp->GetSize();
+			Temp->SetPosition(fSegment[i].Start);
+
+			unique_ptr<CdPipeMgrItem> Pipe(fNewPipe.New());
+			TdAutoRef<CdBufStream> Output(new CdBufStream(Temp));
+			Pipe->PushWritePipe(*Output);
+			Input->SetPosition(fSegSize * i);
+			for (SIZE64 Count=SegLength(i); Count > 0; )
+			{
+				const ssize_t N = (Count >= (SIZE64)Buffer.size()) ?
+					(ssize_t)Buffer.size() : (ssize_t)Count;
+				Input->ReadData(&Buffer[0], N);
+				Output->WriteData(&Buffer[0], N);
+				Count -= N;
+				TdAutoMutex Auto(&fMutex);
+				fDone += N;
+				fProgress->Update(fDone, fTotalSize);
+			}
+			Output->FlushWrite();
+			Pipe->ClosePipe(*Output);
+		}
+	}
+
+	static void ThreadProc(CdThread *, int Index, void *Param)
+	{
+		CdParRecode &Obj = *(CdParRecode*)Param;
+		try {
+			Obj.Run(Index);
+		}
+		catch (...) {
+			// the other threads stop after the current segments
+			TdAutoMutex Auto(&Obj.fMutex);
+			Obj.fNext = Obj.fSegment.size();
+			throw;
+		}
+	}
+
+	// not copyable
+	CdParRecode(const CdParRecode &);
+	CdParRecode &operator= (const CdParRecode &);
+};
+
 void CdAllocArray::SetPackedMode(const char *Mode)
+{
+	SetPackedMode(Mode, 1);
+}
+
+void CdAllocArray::SetPackedMode(const char *Mode, int nThread)
 {
 	_CheckWritable();
 
@@ -1326,7 +1644,33 @@ void CdAllocArray::SetPackedMode(const char *Mode)
 			// below, which would write them over the new data
 			if (fAllocator.BufStream()) fAllocator.BufStream()->FlushWrite();
 
+			const SIZE64 TotalSize = AllocSize(fTotalCount);
+
+			// the GDS file name and the full node name go into the progress
+			// file too, so that the user can tell which array is being
+			// recompressed; CdGDSObj::Name() throws when the object is not in
+			// a folder, hence the guard
+			string GDSName, NodeName;
+			try {
+				CdGDSFile *File = GDSFile();
+				if (File) GDSName = File->FileName();
+				NodeName = FullName();
+			} catch (...) {
+				// no name available, the progress lines stay empty
+			}
+
+			const int nSegment = (nThread > 1) ?
+				CdParRecode::NumSegment(fPipeInfo, NewPipe, TotalSize) : 1;
+			if (nSegment > 1)
 			{
+				CdParRecode Recode(*vAllocStream, fPipeInfo, *NewPipe,
+					TotalSize, nSegment, nThread, GDSName, NodeName);
+				Recode.Compress();
+				// copy
+				vAllocStream->SetPosition(0);
+				vAllocStream->SetSizeOnly(0);
+				Recode.Save(*vAllocStream);
+			} else {
 				// automatically release the temporary stream
 				CdTempStream *TmpStream = new CdTempStream;
 				TdAutoRef<CdBufStream> Output(new CdBufStream(TmpStream));
@@ -1340,64 +1684,8 @@ void CdAllocArray::SetPackedMode(const char *Mode)
 				// (the temporary file name + ".progress.txt") next to the
 				// temporary file, letting the user monitor how much is left.
 				{
-					const SIZE64 TotalSize = AllocSize(fTotalCount);
-
-					// the GDS file name and the full node name go into the
-					// progress file too, so that the user can tell which
-					// array is being recompressed; CdGDSObj::Name() throws
-					// when the object is not in a folder, hence the guard
-					string GDSName, NodeName;
-					try {
-						CdGDSFile *File = GDSFile();
-						if (File) GDSName = File->FileName();
-						NodeName = FullName();
-					} catch (...) {
-						// no name available, the progress lines stay empty
-					}
-
-					// RAII helper: writes the progress file, and removes it in
-					// the destructor -- on both normal completion and if an
-					// exception is thrown midway through the copy loop
-					struct TProgress
-					{
-						string FileName;  // the progress file itself
-						string GDSName, NodeName;
-						time_t Start;
-						int LastPercent;
-						TProgress(const string &fn, const string &gds,
-							const string &node):
-							FileName(fn), GDSName(gds), NodeName(node),
-							Start(time(NULL)), LastPercent(-1) {}
-						~TProgress() { remove(FileName.c_str()); }
-						void Update(SIZE64 Done, SIZE64 Total)
-						{
-							// only rewrite when the integer percent changes, so
-							// at most ~101 tiny writes happen for a whole array
-							int Percent = (Total > 0) ?
-								(int)(100.0 * Done / Total) : 100;
-							if (Percent == LastPercent) return;
-							LastPercent = Percent;
-							FILE *F = fopen(FileName.c_str(), "w");
-							if (!F) return;
-							// estimate the remaining time from the average rate
-							char eta[64];
-							double Elapsed = difftime(time(NULL), Start);
-							if ((Done > 0) && (Done < Total) && (Elapsed > 0))
-							{
-								long r = (long)(Elapsed *
-									(double)(Total - Done) / Done + 0.5);
-								snprintf(eta, sizeof(eta), "%ld:%02ld:%02ld",
-									r/3600, (r/60)%60, r%60);
-							} else
-								snprintf(eta, sizeof(eta), "--:--:--");
-							fprintf(F, "File: %s\nNode: %s\n"
-								"%d%%, %lld/%lld bytes, ETA %s\n",
-								GDSName.c_str(), NodeName.c_str(),
-								Percent, (long long)Done, (long long)Total, eta);
-							fclose(F);
-						}
-					} Progress(TmpStream->FileName() + ".progress.txt",
-						GDSName, NodeName);
+					TRecodeProgress Progress(TmpStream->FileName() +
+						".progress.txt", GDSName, NodeName);
 
 					C_UInt8 Buffer[COREARRAY_STREAM_BUFFER];
 					SIZE64 Done = 0, Count = TotalSize;
@@ -1448,6 +1736,7 @@ void CdAllocArray::SetPackedMode(const char *Mode)
 			if (fPipeInfo || NewPipe)
 			{
 				fSyncCount = -1;
+				if (fHasTail) { TrimTail(); fHasTail = false; }
 				// no element is stored, but the stream may still hold the
 				// header of the previous method: start it afresh; the
 				// allocator is released while the previous pipe still
@@ -1661,6 +1950,27 @@ void CdAllocArray::_CheckAppendLen(C_Int64 Cnt) const
 	const SIZE64 n = fDimension.front().DimElmCnt;
 	if ((n > 0) && ((fTotalCount + Cnt) / n > MaxLen))
 		throw ErrArray(ERR_APPEND_LEN, (int)MaxLen);
+}
+
+void CdAllocArray::_PrepareAppend()
+{
+	// the length of the growing dimension would be undefined
+	if (fDimension.front().DimElmCnt <= 0)
+		throw ErrArray(ERR_APPEND_DIM);
+	// compressed data cannot be changed
+	if (fPipeInfo && fAllocator.BufStream() &&
+			!fPipeInfo->WriteMode(*fAllocator.BufStream()))
+		throw ErrAllocWrite();
+	if (fHasTail) _RemoveTail();
+}
+
+void CdAllocArray::_RemoveTail()
+{
+	// only raw data can be cut
+	if (fPipeInfo || fGDSStream->ReadOnly()) return;
+	const SIZE64 n = TrimTail();
+	fHasTail = false;
+	if (fAllocator.GetSize() > n) fAllocator.SetSize(n);
 }
 
 SIZE64 CdAllocArray::_IndexPtr(const C_Int32 DimI[])
@@ -2064,8 +2374,8 @@ void CdArrayRead::Init(CdAbstractArray &vObj, int vMargin, C_SVType vSVType,
 		for (int i=vMargin+1; i < DCnt; i++)
 			_Margin_Buf_MinorSize *= _DCntValid[i];
 
-		// determine buffer
-		if (buf_if_need)
+		// determine buffer (no need if nothing is selected)
+		if (buf_if_need && (fMarginCount > 0))
 		{
 			// need a memory buffer to speed up
 			_Margin_Buf_IncCnt = ARRAY_READ_MEM_BUFFER_SIZE /
@@ -2122,7 +2432,7 @@ void CdArrayRead::AllocBuffer(C_Int64 buffer_size)
 		throw ErrArray("call CdArrayRead::Init first.");
 	}
 
-	if (fMargin > 0)
+	if ((fMargin > 0) && (fMarginCount > 0))
 	{
 		if (buffer_size < 0)
 			buffer_size = ARRAY_READ_MEM_BUFFER_SIZE;
@@ -2229,7 +2539,9 @@ void CdArrayRead::Read(void *Buffer)
 						_DCount[fMargin] = _Margin_Buf_Cnt;
 					}
 				} else {
+					// no margin buffer, read one by one
 					_Margin_Buf_Cnt = 1;
+					_DCount[fMargin] = 1;
 				}
 
 				// read sub data to margin buffer

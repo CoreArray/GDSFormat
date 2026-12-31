@@ -431,7 +431,7 @@ namespace CoreArray
 						Src->_Find_Position(IdxEnd);
 						pE = Src->_ActualPosition;
 					} else
-						pE = Src->_TotalSize;
+						pE = Src->_Find_End();
 
 					// Copy the block to the end of this container. A large block
 					// is copied between the underlying streams, which move whole
@@ -549,6 +549,28 @@ namespace CoreArray
 			}
 		}
 
+		/// set the size of the data and the checkpoints to the end of the last string
+		virtual SIZE64 TrimTail()
+		{
+			SIZE64 pos = -1;
+			try {
+				pos = _Find_End();
+			} catch (...) { }
+			if (pos != this->_TotalSize)
+			{
+				const SIZE64 p = pos;
+				const bool usable = fPersistIndex.Usable();
+				_ResetCursor();
+				fPersistIndex.SetUsable(false);
+				pos = _Find_End();
+				if (pos == p) fPersistIndex.SetUsable(usable);
+			}
+			this->_TotalSize = pos;
+			fPersistIndex.Truncate(this->fTotalCount);
+			_SetCursorEnd(this->fTotalCount);
+			return this->_TotalSize;
+		}
+
 		/// the array has Count elements now, and the cursor is at the end
 		void _SetCursorEnd(C_Int64 Count)
 		{
@@ -578,6 +600,7 @@ namespace CoreArray
 			this->_ActualPosition = 0;
 			this->_CurrentIndex = 0;
 			this->_TotalSize = 0;
+			this->_InitTail();
 			fIndexing.Reset(this->fTotalCount);
 			fIndexing.Initialize();
 
@@ -648,17 +671,24 @@ namespace CoreArray
 		}
 
 		/// the cursor is not at the checkpoint, so either of them is wrong
-		/** The strings are fine if the rest of them ends at the end of the data,
-		 *  and then the checkpoints are not used any more. **/
+		/** The strings are fine if they agree with a later checkpoint, or the
+		 *  rest of them ends at the end of the data, and then the checkpoints
+		 *  are not used any more. **/
 		void _CheckRest()
 		{
 			const C_Int64 idx = this->_CurrentIndex;
 			const SIZE64 pos = this->_ActualPosition;
-			bool ok;
+			bool ok = false;
 			fPersistIndex.SetUsable(false);
 			try {
-				while (this->_CurrentIndex < this->fTotalCount) _SkipString();
-				ok = (this->_ActualPosition == this->_TotalSize);
+				while (!ok && (this->_CurrentIndex < this->fTotalCount))
+				{
+					_SkipString();
+					ok = !(this->_CurrentIndex % CdVarLenIndex::STRIDE) &&
+						fPersistIndex.Confirm(this->_CurrentIndex,
+							this->_ActualPosition);
+				}
+				if (!ok) ok = (this->_ActualPosition == this->_TotalSize);
 			} catch (...) { ok = false; }
 			if (!ok)
 			{
@@ -760,6 +790,23 @@ namespace CoreArray
 			fIndexing.Reset(this->_CurrentIndex);
 		}
 
+		/// the byte offset after the last string
+		SIZE64 _Find_End()
+		{
+			if (!this->fHasTail) return this->_TotalSize;
+			if (this->fTotalCount <= 0) return 0;
+			if (this->_CurrentIndex != this->fTotalCount)
+			{
+				_Find_Position(this->fTotalCount - 1);
+				try {
+					_SkipString();
+				} catch (...) {
+					_ResetCursor(); throw;
+				}
+			}
+			return this->_ActualPosition;
+		}
+
 		COREARRAY_INLINE void _Find_Position(SIZE64 Index)
 		{
 			if (Index != this->_CurrentIndex)
@@ -828,6 +875,7 @@ namespace CoreArray
 		{
 			if (n <= 0) return p;
 			for (; n>0 && !*sel; n--, sel++) I.Ptr += sizeof(TYPE);
+			if (n <= 0) return p;  // nothing is selected, I.Ptr may be the end
 			CdCString<TYPE> *IT = static_cast< CdCString<TYPE>* >(I.Handler);
 			IT->_Find_Position(I.Ptr / sizeof(TYPE));
 			I.Ptr += n * sizeof(TYPE);
@@ -1028,7 +1076,7 @@ namespace CoreArray
 						Src->_Find_Position(IdxEnd);
 						pE = Src->_ActualPosition;
 					} else
-						pE = Src->_TotalSize;
+						pE = Src->_Find_End();
 
 					// Copy the block to the end of this container. A large block
 					// is copied between the underlying streams, which move whole
@@ -1146,6 +1194,28 @@ namespace CoreArray
 			}
 		}
 
+		/// set the size of the data and the checkpoints to the end of the last string
+		virtual SIZE64 TrimTail()
+		{
+			SIZE64 pos = -1;
+			try {
+				pos = _Find_End();
+			} catch (...) { }
+			if (pos != this->_TotalSize)
+			{
+				const SIZE64 p = pos;
+				const bool usable = fPersistIndex.Usable();
+				_ResetCursor();
+				fPersistIndex.SetUsable(false);
+				pos = _Find_End();
+				if (pos == p) fPersistIndex.SetUsable(usable);
+			}
+			this->_TotalSize = pos;
+			fPersistIndex.Truncate(this->fTotalCount);
+			_SetCursorEnd(this->fTotalCount);
+			return this->_TotalSize;
+		}
+
 		/// the array has Count elements now, and the cursor is at the end
 		void _SetCursorEnd(C_Int64 Count)
 		{
@@ -1175,6 +1245,7 @@ namespace CoreArray
 			this->_ActualPosition = 0;
 			this->_CurrentIndex = 0;
 			this->_TotalSize = 0;
+			this->_InitTail();
 			fIndexing.Reset(this->fTotalCount);
 			fIndexing.Initialize();
 
@@ -1245,17 +1316,24 @@ namespace CoreArray
 		}
 
 		/// the cursor is not at the checkpoint, so either of them is wrong
-		/** The strings are fine if the rest of them ends at the end of the data,
-		 *  and then the checkpoints are not used any more. **/
+		/** The strings are fine if they agree with a later checkpoint, or the
+		 *  rest of them ends at the end of the data, and then the checkpoints
+		 *  are not used any more. **/
 		void _CheckRest()
 		{
 			const C_Int64 idx = this->_CurrentIndex;
 			const SIZE64 pos = this->_ActualPosition;
-			bool ok;
+			bool ok = false;
 			fPersistIndex.SetUsable(false);
 			try {
-				while (this->_CurrentIndex < this->fTotalCount) _SkipString();
-				ok = (this->_ActualPosition == this->_TotalSize);
+				while (!ok && (this->_CurrentIndex < this->fTotalCount))
+				{
+					_SkipString();
+					ok = !(this->_CurrentIndex % CdVarLenIndex::STRIDE) &&
+						fPersistIndex.Confirm(this->_CurrentIndex,
+							this->_ActualPosition);
+				}
+				if (!ok) ok = (this->_ActualPosition == this->_TotalSize);
 			} catch (...) { ok = false; }
 			if (!ok)
 			{
@@ -1269,27 +1347,43 @@ namespace CoreArray
 			this->fAllocator.SetPosition(pos);
 		}
 
+		/// read the length of a string at the current position
+		/** \param Size  the number of bytes used to store the length **/
+		COREARRAY_INLINE C_Int64 _ReadLength(SIZE64 &Size)
+		{
+			C_UInt8 ch = this->fAllocator.R8b();
+			C_Int64 n = ch & 0x7F;
+			Size = 1;
+			for (; ch & 0x80; Size++)
+			{
+				if (Size >= 8)
+					throw ErrArray("Invalid length of a string in the data.");
+				ch = this->fAllocator.R8b();
+				n |= C_Int64(ch & 0x7F) << (7*Size);
+			}
+			return n;
+		}
+
 		COREARRAY_INLINE TType _ReadString()
 		{
 			// get the length of string
-			ssize_t n=0, len_byte=0;
-			C_UInt8 ch, shl=0;
-			do {
-				ch = this->fAllocator.R8b();
-				n |= ssize_t(ch & 0x7F) << shl;
-				shl += 7;
-				len_byte ++;
-			} while (ch & 0x80);
+			SIZE64 len_byte;
+			const C_Int64 n = _ReadLength(len_byte);
 
+			// a long string is read part by part: a damaged length gives an
+			// error at the end of the data, instead of using a lot of memory
+			const C_Int64 PART = 1048576;
 			TType s;
-			if (n > 0)
+			for (C_Int64 i=0; i < n; )
 			{
-				s.resize(n);
-				TYPE *p = (TYPE*)&s[0];
-				this->fAllocator.ReadData(p, n * sizeof(TYPE));
-				COREARRAY_ENDIAN_LE_TO_NT_ARRAY(p, n);
-				len_byte += n * sizeof(TYPE);
+				const ssize_t m = (n - i <= PART) ? (n - i) : PART;
+				s.resize(i + m);
+				TYPE *p = (TYPE*)&s[i];
+				this->fAllocator.ReadData(p, m * sizeof(TYPE));
+				COREARRAY_ENDIAN_LE_TO_NT_ARRAY(p, m);
+				i += m;
 			}
+			len_byte += n * sizeof(TYPE);
 
 			this->_ActualPosition += len_byte;
 			fIndexing.Forward(this->_ActualPosition);
@@ -1300,14 +1394,8 @@ namespace CoreArray
 
 		COREARRAY_INLINE void _SkipString()
 		{
-			ssize_t n=0, len_byte=0;
-			C_UInt8 ch, shl=0;
-			do {
-				ch = this->fAllocator.R8b();
-				n |= ssize_t(ch & 0x7F) << shl;
-				shl += 7;
-				len_byte ++;
-			} while (ch & 0x80);
+			SIZE64 len_byte;
+			const C_Int64 n = _ReadLength(len_byte);
 			len_byte += n * sizeof(TYPE);
 
 			this->_ActualPosition += len_byte;
@@ -1330,15 +1418,11 @@ namespace CoreArray
 
 			// get the total length in bytes for the old string
 			this->fAllocator.SetPosition(this->_ActualPosition);
-			ssize_t old_len=0, old_n=0;
-			C_UInt8 ch, shl=0;
-			do {
-				ch = this->fAllocator.R8b();
-				old_n |= ssize_t(ch & 0x7F) << shl;
-				shl += 7;
-				old_len ++;
-			} while (ch & 0x80);
+			SIZE64 old_len;
+			const C_Int64 old_n = _ReadLength(old_len);
 			old_len += old_n * sizeof(TYPE);
+			if (old_len > this->_TotalSize - this->_ActualPosition)
+				throw ErrArray("Invalid length of a string in the data.");
 
 			// move data if needed
 			if (old_len != len_byte)
@@ -1403,6 +1487,23 @@ namespace CoreArray
 				this->fNeedUpdate = true;
 			}
 			fIndexing.Reset(this->_CurrentIndex);
+		}
+
+		/// the byte offset after the last string
+		SIZE64 _Find_End()
+		{
+			if (!this->fHasTail) return this->_TotalSize;
+			if (this->fTotalCount <= 0) return 0;
+			if (this->_CurrentIndex != this->fTotalCount)
+			{
+				_Find_Position(this->fTotalCount - 1);
+				try {
+					_SkipString();
+				} catch (...) {
+					_ResetCursor(); throw;
+				}
+			}
+			return this->_ActualPosition;
 		}
 
 		COREARRAY_INLINE void _Find_Position(SIZE64 Index)
@@ -1472,6 +1573,7 @@ namespace CoreArray
 		{
 			if (n <= 0) return p;
 			for (; n>0 && !*sel; n--, sel++) I.Ptr += sizeof(TYPE);
+			if (n <= 0) return p;  // nothing is selected, I.Ptr may be the end
 			CdString<TYPE> *IT = static_cast< CdString<TYPE>* >(I.Handler);
 			IT->_Find_Position(I.Ptr / sizeof(TYPE));
 			I.Ptr += n * sizeof(TYPE);

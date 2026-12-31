@@ -76,7 +76,7 @@ namespace CoreArray
 		static const int trVal = COREARRAY_TR_VARIABLE_LEN_INTEGER;
 		static const unsigned BitOf = 64u;
 		static const bool IsPrimitive = false;
-		static const C_SVType SVType = svCustomInt;
+		static const C_SVType SVType = svCustomUInt;
 
 		static const char *StreamName() { return "dVL_UInt"; }
 		static const char *TraitName() { return StreamName()+1; }
@@ -137,6 +137,7 @@ namespace CoreArray
 		virtual void Saving(CdWriter &Writer);
 		/// get the size in byte corresponding to the count 'Num'
 		virtual SIZE64 AllocSize(C_Int64 Num);
+		virtual SIZE64 TrimTail();
 		/// append n zeros
 		virtual void IterInit(CdIterator &I, SIZE64 n);
 		/// remove the last n elements
@@ -410,6 +411,7 @@ namespace CoreArray
 		virtual void Saving(CdWriter &Writer);
 		/// get the size in byte corresponding to the count 'Num'
 		virtual SIZE64 AllocSize(C_Int64 Num);
+		virtual SIZE64 TrimTail();
 		/// append n zeros
 		virtual void IterInit(CdIterator &I, SIZE64 n);
 		/// remove the last n elements

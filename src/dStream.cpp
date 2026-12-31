@@ -322,6 +322,7 @@ CdCallbackStream::CdCallbackStream(TdCbStreamRead read_fn,
 	fGetSizeFn = getsize_fn;
 	fSetSizeFn = setsize_fn;
 	fCloseFn = close_fn;
+	fCloneFn = NULL;
 	fUserData = user_data;
 }
 
@@ -367,6 +368,22 @@ void CdCallbackStream::SetSize(SIZE64 NewSize)
 		return;
 	}
 	throw ErrStream("CdCallbackStream: no SetSize callback provided.");
+}
+
+CdCallbackStream *CdCallbackStream::Clone()
+{
+	void *p = fCloneFn ? fCloneFn(fUserData) : NULL;
+	if (!p) return NULL;
+	try {
+		CdCallbackStream *s = new CdCallbackStream(fReadFn, NULL, fSeekFn,
+			fGetSizeFn, NULL, fCloseFn, p);
+		s->fCloneFn = fCloneFn;
+		return s;
+	}
+	catch (...) {
+		if (fCloseFn) fCloseFn(p);
+		throw;
+	}
 }
 
 
@@ -1524,13 +1541,17 @@ ssize_t CdZDecoder_RA::Read(void *Buffer, ssize_t Count)
 
 	C_UInt8 *pBuf = (C_UInt8*)Buffer;
 	ssize_t OldCount = Count;
+	C_UInt8 Extra;  // the output after the end of a damaged block
 
 	while (Count > 0)
 	{
 		fZStream.next_out = (Bytef*)pBuf;
 		int ZResult = Z_OK;
 
-		while ((Count>0) && (ZResult!=Z_STREAM_END))
+		// when all data in the block have been read, also check the end of the
+		// block, since the next reading might not start from here
+		while ((ZResult != Z_STREAM_END) &&
+			((Count > 0) || ((fCurPosition-fCB_UZStart) == fCB_UZSize)))
 		{
 			if (fZStream.avail_in <= 0)
 			{
@@ -1541,7 +1562,7 @@ ssize_t CdZDecoder_RA::Read(void *Buffer, ssize_t Count)
 				{
 					fStream->SetPosition(fStreamPos);
 					fZStream.avail_in = fStream->Read(fBuffer, s);
-					if (fZStream.avail_in <= 0)
+					if ((fZStream.avail_in <= 0) && (Count > 0))
 						return OldCount - Count;
 
 					fStreamPos += fZStream.avail_in;
@@ -1550,13 +1571,18 @@ ssize_t CdZDecoder_RA::Read(void *Buffer, ssize_t Count)
 			}
 
 			const bool no_input = (fZStream.avail_in <= 0);
-			fZStream.avail_out = Count;
+			const ssize_t n_out = (Count > 0) ? Count : 1;
+			if (Count <= 0) fZStream.next_out = (Bytef*)&Extra;
+			fZStream.avail_out = n_out;
 			ZResult = ZCheck(inflate(&fZStream, Z_NO_FLUSH));
 
-			ssize_t L = Count - fZStream.avail_out;
+			ssize_t L = n_out - fZStream.avail_out;
 			// the compressed data are used up before the end of a damaged block
 			if (no_input && (L <= 0) && (ZResult != Z_STREAM_END))
-				return OldCount - Count;
+			{
+				if (Count > 0) return OldCount - Count;
+				throw EZLibError(ERR_ZRA_BLOCK_LEN);
+			}
 			fCurPosition += L;
 			Count -= L;
 			pBuf += L;
@@ -3007,12 +3033,16 @@ ssize_t CdXZDecoder_RA::Read(void *Buffer, ssize_t Count)
 
 	ssize_t OriCount = Count;
 	C_UInt8 *pBuffer = (C_UInt8 *)Buffer;
+	C_UInt8 Extra;  // the output after the end of a damaged block
 
 	while (Count > 0)
 	{
 		lzma_ret ret = LZMA_OK;
 
-		while ((Count > 0) && (ret != LZMA_STREAM_END))
+		// when all data in the block have been read, also check the end of the
+		// block (e.g., CRC), since the next reading might not start from here
+		while ((ret != LZMA_STREAM_END) &&
+			((Count > 0) || ((fCurPosition-fCB_UZStart) == fCB_UZSize)))
 		{
 			if (fXZStream.avail_in <= 0)
 			{
@@ -3022,18 +3052,22 @@ ssize_t CdXZDecoder_RA::Read(void *Buffer, ssize_t Count)
 				if (n < 0) n = 0;
 				fXZStream.avail_in = fStream->Read(fBuffer, n);
 				if (fXZStream.avail_in <= 0)
-					return OriCount - Count;
+				{
+					if (Count > 0) return OriCount - Count;
+					throw EXZError(ERR_XZ_RA_BLOCK_LEN);
+				}
 				fStreamPos += fXZStream.avail_in;
 				fXZStream.next_in = fBuffer;
 			}
 
-			fXZStream.avail_out = Count;
-			fXZStream.next_out = pBuffer;
+			const ssize_t n_out = (Count > 0) ? Count : 1;
+			fXZStream.avail_out = n_out;
+			fXZStream.next_out = (Count > 0) ? pBuffer : &Extra;
 			ret = lzma_code(&fXZStream, LZMA_RUN);
 			if (ret != LZMA_STREAM_END)
 				XZCheck(ret);
 
-			ssize_t n = Count - fXZStream.avail_out;
+			ssize_t n = n_out - fXZStream.avail_out;
 			fCurPosition += n;
 			pBuffer += n;
 			Count -= n;
@@ -3849,6 +3883,44 @@ void CdBlockCollection::LoadStream(CdStream *vStream, bool vReadOnly,
 		int n = 0;
 		for (p = fUnuse; p; p = p->Next) n++;
 		Log->Add(CdLogRecord::LOG_INFO, INFO_UNUSED, n);
+	}
+}
+
+void CdBlockCollection::CopyStream(CdStream *vStream,
+	const CdBlockCollection &Source)
+{
+	static const char *ERR_FILE_SIZE =
+		"The size of the GDS file is different from that in the memory.";
+
+	if (fStream || !Source.fStream) throw ErrStream(ERR_INTERNAL_CALL);
+	// the file might have been replaced
+	if (vStream->GetSize() != Source.fStream->GetSize())
+		throw ErrStream(ERR_FILE_SIZE);
+	(fStream=vStream)->AddRef();
+	fStreamSize = Source.fStreamSize;
+	fReadOnly = true;
+	fNeedRepair = false;
+	vNextID = Source.vNextID;
+
+	// the unused blocks are not needed without writing
+	fBlockList.reserve(Source.fBlockList.size());
+	for (size_t i=0; i < Source.fBlockList.size(); i++)
+	{
+		const CdBlockStream &src = *Source.fBlockList[i];
+		CdBlockStream *bs = new CdBlockStream(*this);
+		bs->AddRef();
+		fBlockList.push_back(bs);
+		bs->fID = src.fID;
+		bs->fBlockSize = src.fBlockSize;
+		bs->fBlockCapacity = src.fBlockCapacity;
+		CdBlockStream::TBlockInfo **last = &bs->fList;
+		for (const CdBlockStream::TBlockInfo *p=src.fList; p; p=p->Next)
+		{
+			CdBlockStream::TBlockInfo *n = new CdBlockStream::TBlockInfo(*p);
+			n->Next = NULL;
+			*last = n; last = &n->Next;
+		}
+		bs->fCurrent = bs->fList;
 	}
 }
 

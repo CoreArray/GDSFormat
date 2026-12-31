@@ -424,8 +424,17 @@ namespace CoreArray
 			{
 				ssize_t b;
 				size_t n = ReadLen(A, b);
-				v.resize(n);
-				if (n > 0) A.ReadData(&v[0], n);
+				// a long string is read part by part: a damaged length gives an
+				// error at the end of the data, instead of using a lot of memory
+				const size_t PART = 1048576;
+				v.clear();
+				for (size_t i=0; i < n; )
+				{
+					const size_t m = (n - i <= PART) ? (n - i) : PART;
+					v.resize(i + m);
+					A.ReadData(&v[i], m);
+					i += m;
+				}
 				return b + (ssize_t)n;
 			}
 			static void ReadArray(CdAllocator &A, UTF8String *p, ssize_t n)
@@ -744,6 +753,22 @@ namespace CoreArray
 			fLit.clear();
 			fRunLen = 0;
 			fRecLen = 0;
+			this->_InitTail();
+		}
+
+		/// remove the elements after the last one
+		virtual SIZE64 TrimTail()
+		{
+			if (fStreamCount > 0)
+			{
+				Seek(fStreamCount - 1);
+				CutAt(fRecLen);
+			} else {
+				CkTruncate(0);
+				fTotalStreamSize = 0;
+			}
+			// EncFlush() cuts the stream
+			return this->fPipeInfo ? fTotalStreamSize : this->fAllocator.GetSize();
 		}
 
 		/// saving function for serialization
@@ -983,6 +1008,10 @@ namespace CoreArray
 				}
 			}
 			EmitLit();
+			// see CutAt()
+			if (!this->fPipeInfo && this->fAllocator.BufStream() &&
+					(this->fAllocator.GetSize() > fTotalStreamSize))
+				this->fAllocator.SetSize(fTotalStreamSize);
 		}
 
 		/// before appending: the last record goes back into memory, so that
@@ -1018,7 +1047,8 @@ namespace CoreArray
 			}
 			// the checkpoints go first: they must never point beyond the data
 			CkTruncate(s);
-			this->fAllocator.SetSize(pos);
+			// the stream is not cut until the values are written again by
+			// EncFlush(), or they would be lost if the program stops before
 			fTotalStreamSize = pos;
 			fStreamCount = s;
 			fRecLen = 0;
@@ -1079,7 +1109,9 @@ namespace CoreArray
 			TKind kind;
 			C_Int64 L;
 			const SIZE64 data = Pos + GetHeader(this->fAllocator, kind, L);
-			if (L > fStreamCount - Idx) ThrowCorrupt();
+			// the last record may go on after the last element, see fHasTail
+			const C_Int64 n = min(L, fStreamCount - Idx);
+			if ((L > n) && !this->fHasTail) ThrowCorrupt();
 			switch (kind)
 			{
 			case rkLiteral:
@@ -1096,7 +1128,7 @@ namespace CoreArray
 			}
 			if (fRecEnd > fTotalStreamSize) ThrowCorrupt();
 			fRecIdx = Idx; fRecPos = Pos; fRecKind = kind;
-			fRecData = data; fRecLen = L;
+			fRecData = data; fRecLen = n;
 		}
 
 		/// a string literal: move the sub-cursor to element fRecIdx + Off
@@ -1313,6 +1345,11 @@ namespace CoreArray
 					if (End < SrcN)
 					{
 						Src.Seek(End);
+						b2 = Src.fRecIdx; P2 = Src.fRecPos;
+					} else if (Src.fHasTail)
+					{
+						// the last record may be longer than it should be
+						Src.Seek(SrcN - 1);
 						b2 = Src.fRecIdx; P2 = Src.fRecPos;
 					}
 					if (b2 > idx)
