@@ -130,7 +130,10 @@ typedef struct {
                                            devstoreaccount1"; overrides
                                            azure_endpoint_suffix */
     /* all schemes */
-    double cache_size_mb;          /* 0 => library default (64 MB) */
+    double cache_size_mb;          /* 0 => library default (64 MB); with
+                                      gds_parnode_open(), all threads use
+                                      the same cache, which holds at least
+                                      two blocks for each thread */
 } gds_cloud_options_t;
 
 /* Open a read-only GDS file from a cloud URL (http://, https://, s3://, gs://,
@@ -332,10 +335,12 @@ typedef struct gds_parnode gds_parnode_t;   /* an array open in each thread */
 
 /* Open the array `node` for reading with up to `nthread` threads (>= 1),
  * including the calling thread, which uses `node` itself. Each of the other
- * threads gets its own read-only handle of the file, opened again from its
- * path. Fewer threads are used, maybe only the calling one, if the file
- * cannot be opened again (e.g., a cloud file, or too many open files), the
- * array has no element, or it is a compressed array still being written.
+ * threads gets its own read-only handle of the file: a local file is opened
+ * again from its path, and a cloud file gets another connection, with the
+ * block cache of the file used by all threads. Fewer threads are used, maybe
+ * only the calling one, if the file cannot be opened again (e.g., too many
+ * open files, or no connection can be made), the array has no element, or
+ * it is a compressed array still being written.
  * In a file opened for writing, the array is saved first; it must not be
  * changed until gds_parnode_close(), but the other nodes can be. On Windows,
  * such a file cannot be opened again, so there is one thread. Do not use

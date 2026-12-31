@@ -85,6 +85,13 @@ void cb_close(void *ud)
     cloud_stream_close((CloudStream *)ud);
 }
 
+/* a stream of the same file for another thread (see gds_parnode_open()): it
+ * has its own connection, and uses the block cache of the original stream */
+void *cb_clone(void *ud)
+{
+    return cloud_stream_clone((CloudStream *)ud);
+}
+
 /* Build a CloudStream for the URL/options, or return NULL with *err set. */
 CloudStream *make_stream(const char *url, const gds_cloud_options_t *opt,
     std::string &err)
@@ -208,8 +215,11 @@ CdGDSFile *OpenCloudGDS(const char *url, const gds_cloud_options_t *opt,
         file = new CdGDSFile;
         // CdCallbackStream owns `cs` via cb_close; CdGDSFile holds a ref to the
         // stream, so the stream (and cs) live until the file is deleted.
-        TdAutoRef<CdStream> stream(new CdCallbackStream(
-            cb_read, NULL, cb_seek, cb_getsize, NULL, cb_close, cs));
+        CdCallbackStream *cbs = new CdCallbackStream(
+            cb_read, NULL, cb_seek, cb_getsize, NULL, cb_close, cs);
+        TdAutoRef<CdStream> stream(cbs);
+        // the file can be opened again for other threads
+        cbs->SetCloneFn(cb_clone);
         file->LoadStream(stream.get(), /*ReadOnly*/ true, /*AllowError*/ false);
         return file;
     }

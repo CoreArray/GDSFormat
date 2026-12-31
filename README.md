@@ -186,6 +186,11 @@ libcurl whose built-in CA path does not exist on the system).
 `gds_has_cloud()` reports whether cloud support was compiled in. See
 [`examples/cloud_smoke.c`](examples/cloud_smoke.c).
 
+A cloud file can also be read with multiple threads by `gds_parnode_open()`:
+each thread has its own connection, and all of them use the block cache of the
+file, so a block is downloaded once (see
+[`tests/cloud_threads.c`](tests/cloud_threads.c)).
+
 ### C++ API (full engine)
 
 ```cpp

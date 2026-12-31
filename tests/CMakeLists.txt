@@ -65,10 +65,12 @@ corearray_add_test(read_sample_files $<TARGET_FILE:read_sample_files>
 if(COREARRAY_WITH_CLOUD)
     corearray_test_program(cloud_smoke ${COREARRAY_EXAMPLES}/cloud_smoke.c)
     corearray_add_test(cloud_smoke $<TARGET_FILE:cloud_smoke>)
+    corearray_test_program(cloud_threads cloud_threads.c)
 
     corearray_add_test(cloud_s3 $<TARGET_FILE:cloud_smoke> ${COREARRAY_TEST_URL_S3})
     corearray_add_test(cloud_https $<TARGET_FILE:capi_ext> ${COREARRAY_TEST_URL_HTTPS})
     corearray_add_test(cloud_selection $<TARGET_FILE:capi_ext2> ${COREARRAY_TEST_URL_S3})
-    set_tests_properties(cloud_s3 cloud_https cloud_selection PROPERTIES
+    corearray_add_test(cloud_threads $<TARGET_FILE:cloud_threads> ${COREARRAY_TEST_URL_S3})
+    set_tests_properties(cloud_s3 cloud_https cloud_selection cloud_threads PROPERTIES
         LABELS network TIMEOUT 300)
 endif()
